@@ -22,4 +22,7 @@ steps:
   - name: sync_exposer
     type: script
     file: "$OVERRIDES_PATH/deployment/sync_exposer"
-    after: apply
+    after: apply traffic
+    output:
+      - name: CONTEXT
+        type: environment

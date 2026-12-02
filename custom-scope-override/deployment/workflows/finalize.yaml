@@ -18,4 +18,14 @@ steps:
   - name: sync_exposer
     type: script
     file: "$OVERRIDES_PATH/deployment/sync_exposer"
-    after: apply
+    before: delete deployment
+    output:
+      - name: CONTEXT
+        type: environment
+  - name: verify_unreferenced_versions
+    type: script
+    file: "$OVERRIDES_PATH/deployment/verify_unreferenced_versions"
+    before: delete deployment
+    configuration:
+      VERSION_TO_KEEP: new
+      REFERENCE_FIX_HINT: refresh

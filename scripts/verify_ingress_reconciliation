@@ -1,5 +1,7 @@
 #!/bin/bash
 
+source "$(dirname "${BASH_SOURCE[0]}")/ingress_service_refs"
+
 ALB_NAME=$(echo "$CONTEXT" | jq -r .alb_name)
 EXPOSER_DOMAIN=$(echo "$CONTEXT" | jq -r '.parameters.domain // .service.attributes.domain')
 
@@ -10,8 +12,23 @@ INGRESS_NAME="k-8-s-$SERVICE_SLUG-$SERVICE_ID-public"
 MAX_WAIT_SECONDS="${MAX_WAIT_SECONDS:-120}"
 CHECK_INTERVAL="${CHECK_INTERVAL:-10}"
 RECONCILIATION_EXPECTATION="${RECONCILIATION_EXPECTATION-present}"
-EXPECTED_PATHS="${VERIFY_PATHS:-${RULE_PATHS:-[]}}"
+VERIFY_SCOPE="${VERIFY_SCOPE-link}"
+REMOVED_PATHS="${REMOVED_PATHS:-[]}"
 elapsed=0
+WAIT_STARTED=$(date -u +%s) || WAIT_STARTED=""
+
+fetch_exposer_ingress() {
+    local labeled
+    INGRESS_JSON=$(kubectl get ingress "$INGRESS_NAME" -n "$K8S_NAMESPACE" -o json --ignore-not-found) || return 1
+    if [ -n "$INGRESS_JSON" ]; then
+        return 0
+    fi
+    labeled=$(kubectl get ingress -n "$K8S_NAMESPACE" -l "service_id=$SERVICE_ID" -o json) || return 1
+    INGRESS_JSON=$(jq -c '.items[0] // empty' <<< "${labeled:-null}") || return 1
+    if [ -n "$INGRESS_JSON" ]; then
+        INGRESS_NAME=$(jq -r '.metadata.name' <<< "$INGRESS_JSON")
+    fi
+}
 
 case "$RECONCILIATION_EXPECTATION" in
     present|absent) ;;
@@ -21,12 +38,37 @@ case "$RECONCILIATION_EXPECTATION" in
         ;;
 esac
 
-if ! jq -e 'type == "array" and all(.[]; type == "string")' <<< "$EXPECTED_PATHS" >/dev/null 2>&1; then
-    echo "✗ Paths to verify must be a JSON array of strings, got [$EXPECTED_PATHS]"
-    return 1
-fi
+case "$VERIFY_SCOPE" in
+    link)
+        EXPECTED_PATHS="${VERIFY_PATHS:-${RULE_PATHS:-[]}}"
+        ;;
+    all)
+        if ! fetch_exposer_ingress; then
+            echo "✗ Failed to get ingress [$INGRESS_NAME]"
+            return 1
+        fi
+        EXPECTED_PATHS=$(jq -c '[.spec.rules[]?.http.paths[]?.path] | unique' <<< "${INGRESS_JSON:-null}")
+        ;;
+    *)
+        echo "✗ Invalid VERIFY_SCOPE [$VERIFY_SCOPE]: expected link or all"
+        return 1
+        ;;
+esac
 
-echo "Waiting for ingress [$INGRESS_NAME] reconciliation (paths $EXPECTED_PATHS expected $RECONCILIATION_EXPECTATION)..."
+for paths in "$EXPECTED_PATHS" "$REMOVED_PATHS"; do
+    if ! jq -e 'type == "array" and all(.[]; type == "string")' <<< "$paths" >/dev/null 2>&1; then
+        echo "✗ Paths to verify must be a JSON array of strings, got [$paths]"
+        return 1
+    fi
+done
+
+if [ "$EXPECTED_PATHS" = "[]" ]; then
+    echo "Waiting for ingress [$INGRESS_NAME] reconciliation..."
+elif [ "$REMOVED_PATHS" = "[]" ]; then
+    echo "Waiting for ingress [$INGRESS_NAME] reconciliation (paths $EXPECTED_PATHS expected $RECONCILIATION_EXPECTATION)..."
+else
+    echo "Waiting for ingress [$INGRESS_NAME] reconciliation (paths $EXPECTED_PATHS expected $RECONCILIATION_EXPECTATION, removed paths $REMOVED_PATHS expected absent)..."
+fi
 
 ALB_RECONCILIATION_ENABLED="${ALB_RECONCILIATION_ENABLED:-false}"
 
@@ -38,8 +80,10 @@ fi
 
 if [ "$ALB_RECONCILIATION_ENABLED" = "true" ]; then
     echo "Validating ALB [$ALB_NAME] configuration for domain [$EXPOSER_DOMAIN]"
+elif [ "$EXPECTED_PATHS" = "[]" ]; then
+    echo "ALB reconciliation disabled, will check the ingress reconciliation event only"
 else
-    echo "ALB reconciliation disabled, will check cluster events only: paths $EXPECTED_PATHS are not verified in the ALB"
+    echo "ALB reconciliation disabled, will check the ingress reconciliation event only: paths $EXPECTED_PATHS are not verified in the ALB"
 fi
 
 AWS_REGION_EFFECTIVE="${AWS_REGION:-${REGION:-}}"
@@ -48,68 +92,147 @@ if [ -z "$AWS_REGION_EFFECTIVE" ]; then
     exit 1
 fi
 
-if ! INGRESS_JSON=$(kubectl get ingress "$INGRESS_NAME" -n "$K8S_NAMESPACE" -o json --ignore-not-found); then
+if [ "$VERIFY_SCOPE" = "link" ] && ! fetch_exposer_ingress; then
     echo "✗ Failed to get ingress [$INGRESS_NAME]"
     return 1
 fi
 
-if [ -z "$INGRESS_JSON" ]; then
+if [ -z "$INGRESS_JSON" ] && [ "$ALB_RECONCILIATION_ENABLED" != "true" ]; then
     echo "✓ Ingress [$INGRESS_NAME] does not exist, nothing to reconcile"
     return 0
 fi
 
 current_resource_version=$(echo "$INGRESS_JSON" | jq -r '.metadata.resourceVersion')
 
-PATH_EXPECTATIONS="[]"
+ingress_entry() {
+    jq -c --arg path "$1" 'first(.spec.rules[]?.http.paths[]? | select(.path == $path)) // empty' <<< "$INGRESS_JSON"
+}
 
-if [ "$ALB_RECONCILIATION_ENABLED" = "true" ] && ! PATH_EXPECTATIONS=$(jq -c --argjson paths "$EXPECTED_PATHS" --arg mode "$RECONCILIATION_EXPECTATION" '
-    (.metadata.annotations // {}) as $annotations
-    | [.spec.rules[]?.http.paths[]?] as $ingress_paths
-    | def expectation($path):
-        (first($ingress_paths[] | select(.path == $path)) // null) as $entry
-        | if $entry == null then
-            {path: $path, kind: (if $mode == "absent" then "absent" else "error" end), reason: "path is not in the ingress"}
-          elif $mode == "absent" and ($path != "/" or $entry.backend.service.name != "response-404") then
-            {path: $path, kind: "error", reason: "path is still in the ingress"}
-          elif $entry.backend.service.port.name == "use-annotation" then
-            ($annotations["alb.ingress.kubernetes.io/actions." + $entry.backend.service.name] // null) as $raw
-            | (try ($raw | fromjson) catch null) as $action
-            | if $action == null then
-                {path: $path, kind: "error", reason: ("annotation for action [" + $entry.backend.service.name + "] is missing or invalid")}
-              elif $action.type == "forward" then
-                ($action.forwardConfig.targetGroups // $action.targetGroups // []) as $target_groups
-                | if ($target_groups | length) >= 2
-                  then {path: $path, kind: "weights", weights: ($target_groups | map(.weight // 1) | sort)}
-                  else {path: $path, kind: "single"}
-                  end
-              elif $action.type == "fixed-response" then
-                {path: $path, kind: "fixed-response", status: ($action.fixedResponseConfig.statusCode // null)}
-              else
-                {path: $path, kind: "exists"}
-              end
-          else
-            {path: $path, kind: "single"}
-          end;
-    ($paths | unique) as $declared
-    | (if $mode == "absent"
-        and any($ingress_paths[]; .path == "/" and .backend.service.name == "response-404")
-        and ($declared | index("/")) == null
-       then $declared + ["/"] else $declared end)
-    | map(expectation(.))
-' <<< "$INGRESS_JSON"); then
-    echo "✗ Could not read the expected backends from ingress [$INGRESS_NAME]"
-    return 1
+backend_service() {
+    jq -r '.backend.service.name // empty' <<< "$1"
+}
+
+backend_port_name() {
+    jq -r '.backend.service.port.name // empty' <<< "$1"
+}
+
+annotation_action() {
+    jq -c --arg key "alb.ingress.kubernetes.io/actions.$1" '.metadata.annotations[$key] // empty | fromjson? | objects' <<< "$INGRESS_JSON"
+}
+
+action_weights() {
+    jq -r '.forwardConfig.targetGroups // .targetGroups // [] | map(.weight // 1) | sort | map(tostring) | join("/")' <<< "$1"
+}
+
+declared_paths() {
+    jq -r 'unique[]' <<< "$EXPECTED_PATHS"
+    if [ "$RECONCILIATION_EXPECTATION" = "absent" ] \
+        && ! jq -e 'index("/")' <<< "$EXPECTED_PATHS" >/dev/null \
+        && [ "$(backend_service "$(ingress_entry /)")" = "response-404" ]; then
+        echo "/"
+    fi
+}
+
+expected_kind() {
+    local path="$1" entry service action weights
+    if ! entry=$(ingress_entry "$path"); then
+        return 1
+    fi
+
+    if [ -z "$entry" ]; then
+        if [ "$RECONCILIATION_EXPECTATION" = "absent" ]; then
+            echo "absent"
+        else
+            echo "error path is not in the ingress"
+        fi
+        return 0
+    fi
+
+    service=$(backend_service "$entry")
+    if [ "$RECONCILIATION_EXPECTATION" = "absent" ] && { [ "$path" != "/" ] || [ "$service" != "response-404" ]; }; then
+        echo "error path is still in the ingress"
+        return 0
+    fi
+
+    if [ "$(backend_port_name "$entry")" != "use-annotation" ]; then
+        echo "single"
+        return 0
+    fi
+
+    action=$(annotation_action "$service")
+    if [ -z "$action" ]; then
+        echo "error annotation for action [$service] is missing or invalid"
+        return 0
+    fi
+
+    case "$(jq -r '.type' <<< "$action")" in
+        forward)
+            weights=$(action_weights "$action")
+            if [[ "$weights" == */* ]]; then
+                echo "weights $weights"
+            else
+                echo "single"
+            fi
+            ;;
+        fixed-response)
+            echo "fixed-response $(jq -r '.fixedResponseConfig.statusCode // empty' <<< "$action")"
+            ;;
+        *)
+            echo "exists"
+            ;;
+    esac
+}
+
+EXPECTED_PATH_LIST=()
+EXPECTED_KINDS=()
+EXPECTED_DETAILS=()
+PATH_ERRORS=()
+
+if [ "$ALB_RECONCILIATION_ENABLED" = "true" ]; then
+    while IFS= read -r path; do
+        if ! expectation=$(expected_kind "$path"); then
+            echo "✗ Could not read the expected backends from ingress [$INGRESS_NAME]"
+            return 1
+        fi
+        read -r kind detail <<< "$expectation"
+        if [ "$kind" = "error" ]; then
+            PATH_ERRORS+=("  - $path: $detail")
+        else
+            EXPECTED_PATH_LIST+=("$path")
+            EXPECTED_KINDS+=("$kind")
+            EXPECTED_DETAILS+=("$detail")
+        fi
+    done < <(declared_paths)
+    while IFS= read -r path; do
+        EXPECTED_PATH_LIST+=("$path")
+        EXPECTED_KINDS+=("absent")
+        EXPECTED_DETAILS+=("")
+    done < <(jq -r '.[]' <<< "$REMOVED_PATHS")
 fi
 
-if jq -e 'any(.[]; .kind == "error")' <<< "$PATH_EXPECTATIONS" >/dev/null; then
+if [ "${#PATH_ERRORS[@]}" -gt 0 ]; then
     echo "✗ Cannot verify the ALB for ingress [$INGRESS_NAME]:"
-    jq -r '.[] | select(.kind == "error") | "  - \(.path): \(.reason)"' <<< "$PATH_EXPECTATIONS"
+    printf '%s\n' "${PATH_ERRORS[@]}"
     return 1
 fi
 
-if [ "$RECONCILIATION_EXPECTATION" = "absent" ] && [ "$PATH_EXPECTATIONS" = "[]" ]; then
+if [ "$RECONCILIATION_EXPECTATION" = "absent" ] && [ "${#EXPECTED_PATH_LIST[@]}" -eq 0 ]; then
     echo "✓ No paths to verify as removed"
     return 0
+fi
+
+LINK_NAMES=""
+
+if [ "$ALB_RECONCILIATION_ENABLED" = "true" ] && [ -n "$INGRESS_JSON" ]; then
+    if ! LINK_REFS=$(ingress_service_refs "$EXPECTED_PATHS" <<< "$INGRESS_JSON" 2>&1); then
+        echo "✗ Could not read the services referenced by paths $EXPECTED_PATHS in ingress [$INGRESS_NAME]: ${LINK_REFS##*$'\n'}"
+        return 1
+    fi
+
+    while IFS= read -r path; do
+        LINK_NAMES+="$(backend_service "$(ingress_entry "$path")")"$'\n'
+    done < <(jq -r '.[]' <<< "$EXPECTED_PATHS")
+    LINK_NAMES+=$(cut -f3 <<< "$LINK_REFS")
 fi
 
 if [ "$ALB_RECONCILIATION_ENABLED" = "true" ]; then
@@ -118,6 +241,10 @@ if [ "$ALB_RECONCILIATION_ENABLED" = "true" ]; then
             --region "$AWS_REGION_EFFECTIVE" \
             --query 'LoadBalancers[0].LoadBalancerArn' \
             --output text 2>&1); then
+        if [ -z "$INGRESS_JSON" ] && [[ "$ALB_ARN" == *"(LoadBalancerNotFound)"* ]]; then
+            echo "✓ ALB [$ALB_NAME] no longer exists, so no rule for domain [$EXPOSER_DOMAIN] is left"
+            return 0
+        fi
         echo "✗ Could not describe ALB [$ALB_NAME] in region [$AWS_REGION_EFFECTIVE]"
         echo "  $ALB_ARN"
         return 1
@@ -129,8 +256,228 @@ if [ "$ALB_RECONCILIATION_ENABLED" = "true" ]; then
     fi
 fi
 
+ALB_CONDITION_VALUES_JQ='def condition_values(field): [.Conditions[]? | select(.Field == field) | ((.Values // []) + (.HostHeaderConfig.Values // []) + (.PathPatternConfig.Values // []))[]];'
+ALB_RULE_TARGET_GROUPS_JQ='[.Actions[]? | select(.Type == "forward") | (.ForwardConfig.TargetGroups // [select(.TargetGroupArn)])[]]'
+ALB_RULE_WEIGHTS_JQ="$ALB_RULE_TARGET_GROUPS_JQ | map(.Weight // 1)"
+ALB_RULE_OWNED_JQ="def owned_by(\$owned): ($ALB_RULE_TARGET_GROUPS_JQ) as \$groups
+    | if (\$groups | length) == 0 then any(.Actions[]?; .Type == \"fixed-response\") else any(\$groups[]; .TargetGroupArn | IN(\$owned[])) end;"
+ALB_RULE_LABEL_JQ='def extra_fields: [.Conditions[]?.Field | select(. != "host-header" and . != "path-pattern")] | unique;
+    def rule_label: "\(.ListenerPort):\(.Priority)" + (extra_fields | if length > 0 then " (\(join(", ")))" else "" end);'
+
+path_patterns() {
+    local base="$1"
+    if [ "$base" = "/" ]; then
+        echo '["/*"]'
+        return 0
+    fi
+    while [ "$base" != "${base%/}" ]; do
+        base="${base%/}"
+    done
+    jq -nc --arg base "$base" '[$base, $base + "/*"]'
+}
+
+alb_rules_for_path() {
+    jq -c --arg domain "$EXPOSER_DOMAIN" --argjson patterns "$(path_patterns "$2")" "$ALB_CONDITION_VALUES_JQ"'
+        map(select((condition_values("host-header") | index($domain)) != null
+            and any(condition_values("path-pattern")[]; IN($patterns[]))))' <<< "$1"
+}
+
+# Per listener and path pattern, only the lowest numeric priority among host and path rules is served; a winning redirect skips that listener.
+select_winning_rules() {
+    jq -c --argjson patterns "$(path_patterns "$2")" "$ALB_CONDITION_VALUES_JQ $ALB_RULE_LABEL_JQ"'
+        def redirect: any(.Actions[]?; .Type == "redirect");
+        . as $rules
+        | [$patterns[] as $pattern | {pattern: $pattern, winners: ($rules
+            | map(select((extra_fields | length) == 0 and (.Priority | test("^[0-9]+$")) and (condition_values("path-pattern") | index($pattern)) != null))
+            | group_by(.ListenerArn) | map(min_by(.Priority | tonumber)))}] as $by_pattern
+        | [$by_pattern[].winners[] | select(redirect | not) | .RuleArn] as $checked
+        | [$by_pattern[].winners[].RuleArn] as $winners
+        | {
+            rules: map(select(.RuleArn | IN($checked[]))),
+            missing: [$by_pattern[] | select(all(.winners[]; redirect)) | .pattern],
+            others: [.[] | select(.RuleArn | IN($winners[]) | not) | rule_label],
+            patterns: [$by_pattern[] | {pattern, rules: [.winners[] | select(redirect | not)]}]
+        }' <<< "$1"
+}
+
+rule_target_group_arns() {
+    jq -r ".[] | $ALB_RULE_TARGET_GROUPS_JQ | .[].TargetGroupArn" <<< "$1"
+}
+
+# Prints the target groups the controller created for this ingress, tagged ingress.k8s.aws/resource=<namespace>/<ingress>-<service>:<port>.
+# Prints null when DescribeTags is denied, so every rule counts as the exposer's.
+exposer_target_groups() {
+    local arns=() arn tags owned="" i
+    while IFS= read -r arn; do
+        arns+=("$arn")
+    done < <(printf '%s\n' "$@" | sort -u | sed '/^$/d')
+    for ((i = 0; i < ${#arns[@]}; i += 20)); do
+        if ! tags=$(aws elbv2 describe-tags \
+                --resource-arns "${arns[@]:i:20}" \
+                --region "$AWS_REGION_EFFECTIVE" \
+                --output json 2>&1); then
+            if grep -qE 'AccessDenied|not authorized to perform' <<< "$tags"; then
+                echo null
+                return 0
+            fi
+            echo "✗ Could not read target group tags to identify the rules of ingress [$INGRESS_NAME]"
+            echo "  $tags"
+            return 1
+        fi
+        if ! owned+=$(jq -r --arg prefix "$K8S_NAMESPACE/$INGRESS_NAME-" '.TagDescriptions[]
+                | select(any(.Tags[]?; .Key == "ingress.k8s.aws/resource" and (.Value | startswith($prefix)))) | .ResourceArn' <<< "$tags")$'\n'; then
+            echo "✗ Could not parse target group tags"
+            return 1
+        fi
+    done
+    printf '%s' "$owned" | jq -Rsc 'split("\n") | map(select(. != ""))'
+}
+
+unattributed_rules() {
+    jq -c --argjson owned "$2" 'map(select($owned == null or ('"$ALB_RULE_TARGET_GROUPS_JQ"' | length) == 0))' <<< "$1"
+}
+
+exposer_rules() {
+    jq -c --argjson owned "$2" --argjson own "${3:-true}" "$ALB_RULE_OWNED_JQ"' map(select(($owned == null or owned_by($owned)) == $own))' <<< "$1"
+}
+
+warn_tags_denied() {
+    if [ "$1" = "null" ] && [ -z "${TAGS_DENIED_WARNED:-}" ]; then
+        TAGS_DENIED_WARNED=true
+        echo "⚠ Missing elasticloadbalancing:DescribeTags permission: rule ownership cannot be checked; rules on removed paths all count as this ingress's and winners of other ingresses are not detected"
+    fi
+}
+
+rule_labels() {
+    jq -r "$ALB_RULE_LABEL_JQ"' map(rule_label) | join(", ")' <<< "$1"
+}
+
+domain_has_rules() {
+    jq -e --arg domain "$EXPOSER_DOMAIN" "$ALB_CONDITION_VALUES_JQ"' any(.[]; condition_values("host-header") | index($domain) != null)' <<< "$1" >/dev/null
+}
+
+domain_rules() {
+    jq -c --arg domain "$EXPOSER_DOMAIN" "$ALB_CONDITION_VALUES_JQ"' map(select(condition_values("host-header") | index($domain) != null))' <<< "$1"
+}
+
+rule_count() {
+    jq 'length' <<< "$1"
+}
+
+rule_target_group_counts() {
+    jq -r ".[] | $ALB_RULE_WEIGHTS_JQ | length" <<< "$1"
+}
+
+rule_weights() {
+    jq -r ".[] | $ALB_RULE_WEIGHTS_JQ | sort | map(tostring) | join(\"/\")" <<< "$1"
+}
+
+check_absent() {
+    if [ "$(rule_count "$1")" -eq 0 ]; then
+        echo "removed from ALB"
+        return 0
+    fi
+    echo "still present in ALB"
+    return 1
+}
+
+check_single() {
+    local counts
+    counts=$(rule_target_group_counts "$1")
+    if [ "$(sort -u <<< "$counts")" = "1" ]; then
+        echo "single target group"
+        return 0
+    fi
+    echo "expected 1 target group, found ${counts//$'\n'//}"
+    return 1
+}
+
+check_weights() {
+    local expected="$1" actual
+    actual=$(rule_weights "$2")
+    if [ "$(sort -u <<< "$actual")" = "$expected" ]; then
+        echo "weights $expected"
+        return 0
+    fi
+    echo "weights mismatch: expected=$expected actual=${actual//$'\n'/,}"
+    return 1
+}
+
+check_fixed_response() {
+    local status="$1"
+    if jq -e --arg status "$status" 'all(.[]; any(.Actions[]?; .Type == "fixed-response" and ($status == "" or .FixedResponseConfig.StatusCode == $status)))' <<< "$2" >/dev/null; then
+        echo "fixed response $status"
+        return 0
+    fi
+    echo "expected fixed response $status"
+    return 1
+}
+
+check_kind() {
+    case "$1" in
+        single) check_single "$3" ;;
+        weights) check_weights "$2" "$3" ;;
+        fixed-response) check_fixed_response "$2" "$3" ;;
+        *) echo "rule present" ;;
+    esac
+}
+
+failing_patterns() {
+    local kind="$1" detail="$2" selection="$3" pattern rules failing="[]"
+    while IFS= read -r pattern; do
+        rules=$(jq -c --arg pattern "$pattern" '.patterns[] | select(.pattern == $pattern) | .rules' <<< "$selection")
+        if [ "$(rule_count "$rules")" -gt 0 ] && ! check_kind "$kind" "$detail" "$rules" >/dev/null; then
+            failing=$(jq -c --arg pattern "$pattern" --argjson rules "$rules" '. + [{pattern: $pattern, rules: $rules}]' <<< "$failing")
+        fi
+    done < <(jq -r '.patterns[].pattern' <<< "$selection")
+    echo "$failing"
+}
+
+winner_lines() {
+    jq -r --argjson owned "$2" "$ALB_RULE_OWNED_JQ $ALB_RULE_LABEL_JQ"'
+        def owner: if $owned == null then "ingress unknown, no DescribeTags permission"
+            elif ($owned | type) != "array" then "ingress unknown"
+            elif owned_by($owned) then "this ingress" else "another ingress" end;
+        map({pattern, won: (.rules | map("\(rule_label) (\(owner))") | join(", "))}) | group_by(.won)[]
+        | "    - \(map(.pattern) | join(", ")): won by \(.[0].won)"' <<< "$1"
+}
+
+foreign_winner_lines() {
+    jq -r --arg path "$1" --argjson owned "$3" "$ALB_RULE_OWNED_JQ $ALB_RULE_LABEL_JQ"'
+        map({pattern, won: (.rules | map(select(owned_by($owned) | not) | rule_label) | join(", "))} | select(.won != "")) | group_by(.won)[]
+        | "  ⚠ \($path): won by \(.[0].won) (another ingress) for \(map(.pattern) | join(", ")), traffic for it does not reach this ingress"' <<< "$2"
+}
+
+check_path() {
+    local kind="$1" detail="$2" selection="$3" rules missing
+    rules=$(jq -c '.rules' <<< "$selection")
+    missing=$(jq -r '.missing | join(", ")' <<< "$selection")
+    if [ "$(rule_count "$rules")" -eq 0 ]; then
+        echo "missing rule"
+        return 1
+    fi
+
+    if [ -n "$missing" ]; then
+        echo "missing rule for $missing"
+        return 1
+    fi
+
+    check_kind "$kind" "$detail" "$rules"
+}
+
+# Counts real time, API calls included, but never less than the sleeps; without a valid clock it counts the sleeps only.
+advance_elapsed() {
+    local now
+    if [[ "$WAIT_STARTED" =~ ^[0-9]+$ ]] && now=$(date -u +%s) && [[ "$now" =~ ^[0-9]+$ ]] \
+            && (( now - WAIT_STARTED > elapsed + CHECK_INTERVAL )); then
+        elapsed=$((now - WAIT_STARTED))
+    else
+        elapsed=$((elapsed + CHECK_INTERVAL))
+    fi
+}
+
 validate_alb_config() {
-    local listeners listener_arns listener_arn rules all_rules results
+    local listeners listener_ports listener_arn listener_port arn rules all_rules i path detail selection others winners lines fetched winners_owned="[]" owned="[]" absent_arns=() winner_arns=() new_arns=() passing_arns=0 selections=() details=() passed=() path_winners=() report="" all_ok=true
 
     if ! listeners=$(aws elbv2 describe-listeners \
             --load-balancer-arn "$ALB_ARN" \
@@ -141,13 +488,13 @@ validate_alb_config() {
         return 1
     fi
 
-    if ! listener_arns=$(jq -r '.Listeners[].ListenerArn' <<< "$listeners"); then
+    if ! listener_ports=$(jq -r '.Listeners[] | "\(.ListenerArn) \(.Port)"' <<< "$listeners"); then
         echo "✗ Could not parse listeners for ALB [$ALB_NAME]"
         return 1
     fi
 
     all_rules="[]"
-    for listener_arn in $listener_arns; do
+    while read -r listener_arn listener_port; do
         if ! rules=$(aws elbv2 describe-rules \
                 --listener-arn "$listener_arn" \
                 --region "$AWS_REGION_EFFECTIVE" \
@@ -157,18 +504,45 @@ validate_alb_config() {
             return 1
         fi
 
-        if ! all_rules=$(printf '%s\n%s' "$all_rules" "$rules" | jq -sc '.[0] + .[1].Rules'); then
+        if ! all_rules=$(echo "$all_rules" "$rules" | jq -sc --arg listener "$listener_arn" --arg port "$listener_port" '.[0] + (.[1].Rules | map(. + {ListenerArn: $listener, ListenerPort: $port}))'); then
             echo "✗ Could not parse rules for listener [$listener_arn]"
             return 1
         fi
-    done
+    done <<< "$listener_ports"
 
     echo "Checking domain: $EXPOSER_DOMAIN"
 
-    if [ "$PATH_EXPECTATIONS" = "[]" ]; then
-        if jq -e --arg domain "$EXPOSER_DOMAIN" '
-            any(.[]; [.Conditions[]? | select(.Field == "host-header") | ((.Values // []) + (.HostHeaderConfig.Values // []))[]] | index($domain) != null)
-        ' <<< "$all_rules" >/dev/null; then
+    if [ -z "$INGRESS_JSON" ]; then
+        rules=$(domain_rules "$all_rules")
+        absent_arns=()
+        while IFS= read -r arn; do
+            absent_arns+=("$arn")
+        done < <(rule_target_group_arns "$rules")
+        if [ "${#absent_arns[@]}" -gt 0 ] && ! owned=$(exposer_target_groups "${absent_arns[@]}"); then
+            echo "$owned"
+            return 1
+        fi
+        warn_tags_denied "$owned"
+        others=$(rule_labels "$(exposer_rules "$rules" "$owned" false)")
+        if [ -n "$others" ]; then
+            echo "  ⚠ Domain also matched by rules $others of other ingresses, only this ingress's rules must be removed"
+        fi
+        remaining=$(exposer_rules "$rules" "$owned")
+        if [ "$(rule_count "$remaining")" -eq 0 ]; then
+            echo "✓ No rules for the domain are left in ALB"
+            return 0
+        fi
+        UNATTRIBUTED_LEFT=""
+        if [ "$(rule_count "$(unattributed_rules "$remaining" "$owned")")" -eq "$(rule_count "$remaining")" ]; then
+            UNATTRIBUTED_LEFT=$(rule_labels "$remaining")
+        fi
+
+        echo "  ✗ Domain still in ALB rules: $EXPOSER_DOMAIN"
+        return 2
+    fi
+
+    if [ "${#EXPECTED_PATH_LIST[@]}" -eq 0 ]; then
+        if domain_has_rules "$all_rules"; then
             echo "✓ Domain rule is configured in ALB"
             return 0
         fi
@@ -177,61 +551,126 @@ validate_alb_config() {
         return 2
     fi
 
-    if ! results=$(jq -c --arg domain "$EXPOSER_DOMAIN" --argjson expectations "$PATH_EXPECTATIONS" '
-        def condition_values($field):
-            [.Conditions[]? | select(.Field == $field)
-             | ((.Values // []) + (.HostHeaderConfig.Values // []) + (.PathPatternConfig.Values // []))[]];
-        def path_patterns($path):
-            if $path == "/" then ["/*"] else ($path | sub("/+$"; "")) as $base | [$base, $base + "/*"] end;
-        def target_groups:
-            [.Actions[]? | select(.Type == "forward")
-             | (.ForwardConfig.TargetGroups // (if .TargetGroupArn then [{TargetGroupArn: .TargetGroupArn}] else [] end))[]];
-        def weights: [target_groups[] | .Weight // 1] | sort;
-        def fmt: map(tostring) | join("/");
-        . as $rules
-        | $expectations
-        | map(
-            . as $expected
-            | [$rules[]
-               | select(condition_values("host-header") | index($domain) != null)
-               | select(condition_values("path-pattern") as $values | any(path_patterns($expected.path)[]; . as $p | $values | index($p) != null))
-               | select([.Actions[]?.Type] | index("redirect") == null)] as $matching
-            | if $expected.kind == "absent" then
-                if ($matching | length) == 0
-                then {path: $expected.path, ok: true, detail: "removed from ALB"}
-                else {path: $expected.path, ok: false, detail: "still present in ALB"}
-                end
-              elif ($matching | length) == 0 then
-                {path: $expected.path, ok: false, detail: "missing rule"}
-              elif $expected.kind == "single" then
-                ($matching | map(target_groups | length)) as $counts
-                | if all($counts[]; . == 1)
-                  then {path: $expected.path, ok: true, detail: "single target group"}
-                  else {path: $expected.path, ok: false, detail: "expected 1 target group, found \($counts | fmt)"}
-                  end
-              elif $expected.kind == "weights" then
-                ($matching | map(weights)) as $actual
-                | if all($actual[]; . == $expected.weights)
-                  then {path: $expected.path, ok: true, detail: "weights \($expected.weights | fmt)"}
-                  else {path: $expected.path, ok: false, detail: "weights mismatch: expected=\($expected.weights | fmt) actual=\($actual | map(fmt) | join(","))"}
-                  end
-              elif $expected.kind == "fixed-response" then
-                if all($matching[]; any(.Actions[]?; .Type == "fixed-response" and ($expected.status == null or .FixedResponseConfig.StatusCode == $expected.status)))
-                then {path: $expected.path, ok: true, detail: "fixed response \($expected.status // "")"}
-                else {path: $expected.path, ok: false, detail: "expected fixed response \($expected.status // "")"}
-                end
-              else
-                {path: $expected.path, ok: true, detail: "rule present"}
-              end
-          )
-    ' <<< "$all_rules"); then
-        echo "✗ Could not evaluate ALB rules"
+    for i in "${!EXPECTED_PATH_LIST[@]}"; do
+        if [ "${EXPECTED_KINDS[$i]}" = "absent" ]; then
+            if ! rules=$(alb_rules_for_path "$all_rules" "${EXPECTED_PATH_LIST[$i]}"); then
+                echo "✗ Could not evaluate ALB rules"
+                return 1
+            fi
+            while IFS= read -r arn; do
+                absent_arns+=("$arn")
+            done < <(rule_target_group_arns "$rules")
+        fi
+    done
+
+    if [ "${#absent_arns[@]}" -gt 0 ] && ! owned=$(exposer_target_groups "${absent_arns[@]}"); then
+        echo "$owned"
         return 1
     fi
+    warn_tags_denied "$owned"
 
-    jq -r '.[] | "  \(if .ok then "✓" else "✗" end) \(.path): \(.detail)"' <<< "$results"
+    for i in "${!EXPECTED_PATH_LIST[@]}"; do
+        if [ "${EXPECTED_KINDS[$i]}" = "absent" ]; then
+            continue
+        fi
+        path="${EXPECTED_PATH_LIST[$i]}"
+        if ! rules=$(alb_rules_for_path "$all_rules" "$path") || ! selection=$(select_winning_rules "$rules" "$path"); then
+            echo "✗ Could not evaluate ALB rules"
+            return 1
+        fi
+        selections[$i]=$selection
 
-    if jq -e 'all(.[]; .ok)' <<< "$results" >/dev/null; then
+        if detail=$(check_path "${EXPECTED_KINDS[$i]}" "${EXPECTED_DETAILS[$i]}" "$selection"); then
+            passed[$i]=true
+            winners=$(jq -c '.patterns' <<< "$selection")
+        else
+            passed[$i]=false
+            winners=$(failing_patterns "${EXPECTED_KINDS[$i]}" "${EXPECTED_DETAILS[$i]}" "$selection")
+        fi
+        details[$i]=$detail
+        path_winners[$i]=$winners
+
+        while IFS= read -r arn; do
+            winner_arns+=("$arn")
+            if [ "${passed[$i]}" = "true" ]; then
+                passing_arns=$((passing_arns + 1))
+            fi
+        done < <(jq -r ".[].rules[] | $ALB_RULE_TARGET_GROUPS_JQ | .[].TargetGroupArn" <<< "$winners")
+    done
+
+    # One describe-tags call for the winners of present paths; reading their ownership never fails the step.
+    if [ "${#winner_arns[@]}" -gt 0 ]; then
+        if [ "$owned" = "null" ]; then
+            winners_owned=null
+        else
+            while IFS= read -r arn; do
+                new_arns+=("$arn")
+            done < <(printf '%s\n' "${winner_arns[@]}" | grep -vxF -f <(printf '%s\n' ${absent_arns[@]+"${absent_arns[@]}"}))
+            if [ "${#new_arns[@]}" -eq 0 ]; then
+                winners_owned="$owned"
+            elif ! fetched=$(exposer_target_groups "${new_arns[@]}"); then
+                winners_owned='"unreadable"'
+                if [ "$passing_arns" -gt 0 ]; then
+                    echo "⚠ Could not read target group tags, so winners of other ingresses are not detected"
+                    sed 1d <<< "$fetched"
+                fi
+            elif [ "$fetched" = "null" ]; then
+                winners_owned=null
+            else
+                winners_owned=$(jq -c --argjson fetched "$fetched" '. + $fetched' <<< "$owned")
+            fi
+        fi
+    fi
+    warn_tags_denied "$winners_owned"
+
+    for i in "${!EXPECTED_PATH_LIST[@]}"; do
+        path="${EXPECTED_PATH_LIST[$i]}"
+
+        if [ "${EXPECTED_KINDS[$i]}" = "absent" ]; then
+            if ! rules=$(alb_rules_for_path "$all_rules" "$path"); then
+                echo "✗ Could not evaluate ALB rules"
+                return 1
+            fi
+            if detail=$(check_absent "$(exposer_rules "$rules" "$owned")"); then
+                report+="  ✓ $path: $detail"$'\n'
+            else
+                report+="  ✗ $path: $detail"$'\n'
+                all_ok=false
+            fi
+            others=$(rule_labels "$(exposer_rules "$rules" "$owned" false)")
+            if [ -n "$others" ]; then
+                report+="  ⚠ $path: also matched by rules $others of other ingresses, only this ingress's rules must be removed"$'\n'
+            fi
+            continue
+        fi
+
+        selection="${selections[$i]}"
+        winners="${path_winners[$i]}"
+        if [ "${passed[$i]}" = "true" ]; then
+            report+="  ✓ $path: ${details[$i]}"$'\n'
+            if jq -e 'type == "array"' <<< "$winners_owned" >/dev/null; then
+                lines=$(foreign_winner_lines "$path" "$winners" "$winners_owned")
+                if [ -n "$lines" ]; then
+                    report+="$lines"$'\n'
+                fi
+            fi
+        else
+            report+="  ✗ $path: ${details[$i]}"$'\n'
+            all_ok=false
+            if [ "$(rule_count "$winners")" -gt 0 ]; then
+                report+=$(winner_lines "$winners" "$winners_owned")$'\n'
+            fi
+        fi
+
+        others=$(jq -r '.others | join(", ")' <<< "$selection")
+        if [ -n "$others" ]; then
+            report+="  ⚠ $path: also matched by rules $others, only the lowest priority per listener and path pattern is checked"$'\n'
+        fi
+    done
+
+    echo "${report%$'\n'}"
+
+    if [ "$all_ok" = "true" ]; then
         echo "✓ All expected rules are reconciled in ALB"
         return 0
     fi
@@ -239,6 +678,69 @@ validate_alb_config() {
     echo "⚠ The ALB does not reflect the expected rules yet"
     return 2
 }
+
+mentions_link() {
+    local name
+    while IFS= read -r name; do
+        if [ -n "$name" ] && [[ "$1" =~ (^|[^A-Za-z0-9_-])"$name"($|[^A-Za-z0-9_-]) ]]; then
+            return 0
+        fi
+    done <<< "$LINK_NAMES"
+    return 1
+}
+
+certificate_failure_of_exposer() {
+    local message="$1" pattern='no certificate found for host:? *([^[:space:],"]+)'
+    if [[ "$message" != *"no certificate found for host"* ]]; then
+        return 1
+    fi
+    if [[ "$message" == *"$K8S_NAMESPACE/$INGRESS_NAME:"* ]]; then
+        return 0
+    fi
+    [[ "$message" =~ $pattern ]] && [ "${BASH_REMATCH[1]}" = "$EXPOSER_DOMAIN" ]
+}
+
+is_attributable() {
+    local reason="$1" message="$2"
+    [ "$ALB_RECONCILIATION_ENABLED" != "true" ] \
+        || [ "$reason" = "ConflictingIngressClass" ] \
+        || certificate_failure_of_exposer "$message" \
+        || mentions_link "$message"
+}
+
+active_failures() {
+    jq -r --arg since "$2" '.[] | select(.lastTimestamp > $since) | [.reason, .message] | @tsv' <<< "$1"
+}
+
+if [ -z "$INGRESS_JSON" ]; then
+    echo "Ingress [$INGRESS_NAME] does not exist, waiting until no ALB rule has domain [$EXPOSER_DOMAIN]"
+    while [ "$elapsed" -lt "$MAX_WAIT_SECONDS" ]; do
+        if validate_alb_config; then
+            echo "✓ ALB configuration validated successfully"
+            return 0
+        else
+            alb_status=$?
+        fi
+
+        if [ "$alb_status" -ne 2 ]; then
+            return 1
+        fi
+
+        echo "Waiting for ALB reconciliation... (${elapsed}s/${MAX_WAIT_SECONDS}s)"
+        sleep "$CHECK_INTERVAL"
+        advance_elapsed
+    done
+
+    if [ -n "${UNATTRIBUTED_LEFT:-}" ]; then
+        echo "⚠ Rules $UNATTRIBUTED_LEFT still match domain [$EXPOSER_DOMAIN] after ${MAX_WAIT_SECONDS} seconds, but their owner cannot be told (fixed response or no DescribeTags), so they may belong to another ingress; check them in the ALB"
+        return 0
+    fi
+    echo "✗ Timeout waiting for the ALB to drop the rules of domain [$EXPOSER_DOMAIN] after ${MAX_WAIT_SECONDS} seconds"
+    echo "Check the ALB Ingress Controller logs: kubectl logs -n kube-system -l app.kubernetes.io/name=aws-load-balancer-controller"
+    exit 1
+fi
+
+LOGGED_CONTEXT=""
 
 while [ "$elapsed" -lt "$MAX_WAIT_SECONDS" ]; do
     if [ "$ALB_RECONCILIATION_ENABLED" = "true" ]; then
@@ -250,7 +752,6 @@ while [ "$elapsed" -lt "$MAX_WAIT_SECONDS" ]; do
         fi
 
         if [ "$alb_status" -ne 2 ]; then
-            echo "✗ ALB verification failed"
             return 1
         fi
 
@@ -273,11 +774,30 @@ while [ "$elapsed" -lt "$MAX_WAIT_SECONDS" ]; do
         latest_failure=$(echo "$failures" | jq -r 'sort_by(.lastTimestamp) | last.lastTimestamp // empty')
         latest_success=$(echo "$relevant_events" | jq -r '[.[] | select(.reason == "SuccessfullyReconciled")] | sort_by(.lastTimestamp) | last.lastTimestamp // empty')
 
+        attributable=""
+        context=""
         if [ -n "$latest_failure" ] && { [ -z "$latest_success" ] || [[ "$latest_failure" > "$latest_success" ]]; }; then
-            echo "✗ The ingress could not be reconciled"
-            echo "$failures" | jq -r '.[] | "  - [\(.reason)] \(.message)"'
+            while IFS=$'\t' read -r reason message; do
+                line="  - [$reason] $message"
+                if is_attributable "$reason" "$message"; then
+                    attributable+="$line"$'\n'
+                elif [[ $'\n'"$LOGGED_CONTEXT" != *$'\n'"$line"$'\n'* ]]; then
+                    context+="$line"$'\n'
+                    LOGGED_CONTEXT+="$line"$'\n'
+                fi
+            done < <(active_failures "$failures" "$latest_success")
 
-            if echo "$failures" | grep -q "no certificate found for host"; then
+            if [ -n "$context" ]; then
+                echo "Failure events not attributable to paths $EXPECTED_PATHS, still waiting for the ALB:"
+                echo "${context%$'\n'}"
+            fi
+        fi
+
+        if [ -n "$attributable" ]; then
+            echo "✗ The ingress could not be reconciled"
+            echo "${attributable%$'\n'}"
+
+            if [[ "$attributable" == *"no certificate found for host"* ]]; then
                 echo "Root cause: The ingress hostname does not match any available SSL/TLS certificate"
                 echo "To fix this issue:"
                 echo "  1. Verify the hostname in your ingress matches a certificate in ACM (AWS Certificate Manager)"
@@ -298,9 +818,13 @@ while [ "$elapsed" -lt "$MAX_WAIT_SECONDS" ]; do
         fi
     fi
 
-    echo "Waiting for ALB reconciliation... (${elapsed}s/${MAX_WAIT_SECONDS}s)"
+    if [ "$ALB_RECONCILIATION_ENABLED" = "true" ]; then
+        echo "Waiting for ALB reconciliation... (${elapsed}s/${MAX_WAIT_SECONDS}s)"
+    else
+        echo "Waiting for the ingress reconciliation event... (${elapsed}s/${MAX_WAIT_SECONDS}s)"
+    fi
     sleep "$CHECK_INTERVAL"
-    elapsed=$((elapsed + CHECK_INTERVAL))
+    advance_elapsed
 done
 
 # Timeout reached - show diagnostic information
@@ -317,6 +841,7 @@ echo "3. Recent events:"
 events_json=$(kubectl get events -n "$K8S_NAMESPACE" \
     --field-selector "involvedObject.name=$INGRESS_NAME,involvedObject.kind=Ingress" \
     -o json)
-echo "$events_json" | jq -r '.items | sort_by(.lastTimestamp) | .[] | "  [\(.type)] \(.reason): \(.message)"' | tail -10
+recent_events=$(echo "$events_json" | jq -r '.items | sort_by(.lastTimestamp) | .[] | "  [\(.type)] \(.reason): \(.message)"' | tail -10)
+echo "${recent_events:-   none}"
 
 exit 1

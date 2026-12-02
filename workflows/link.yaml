@@ -35,6 +35,11 @@ steps:
         type: environment
       - name: IS_SERVICE_CREATION
         type: environment
+  - name: "lease"
+    type: script
+    file: "$SERVICE_PATH/scripts/lease"
+    configuration:
+      LEASE_ACTION: acquire
   - name: "validate_unique_rule"
     type: script
     file: "$SERVICE_PATH/scripts/validate_unique_rule"
@@ -51,18 +56,33 @@ steps:
       - name: INGRESS_FILE
         type: file
         file: "$OUTPUT_DIR/ingress-$SERVICE_ID-$SCOPE_ID-public.yaml"
+  - name: "validate_references"
+    type: script
+    file: "$SERVICE_PATH/scripts/validate_references"
   - name: apply
     type: script
     file: "$SERVICE_PATH/scripts/apply"
     configuration:
       ACTION: apply
       DRY_RUN: false
+    pre:
+      name: lease_check
+      type: script
+      file: "$SERVICE_PATH/scripts/lease"
+      configuration:
+        LEASE_ACTION: assert
     post:
       name: wait ingress_reconciliation
       type: script
-      file: "$SERVICE_PATH/scripts/verify_ingress_reconciliation"
+      file: "$SERVICE_PATH/scripts/verify_or_reapply"
   - name: "add_rule_to_service"
     type: script
     file: "$SERVICE_PATH/scripts/update_service"
     configuration:
       ACTION: sync
+  - name: "last_successfully_applied"
+    type: script
+    file: "$SERVICE_PATH/scripts/last_successfully_applied"
+    configuration:
+      LAST_SUCCESSFULLY_APPLIED_ACTION: save
+      LAST_SUCCESSFULLY_APPLIED_SCOPE: link

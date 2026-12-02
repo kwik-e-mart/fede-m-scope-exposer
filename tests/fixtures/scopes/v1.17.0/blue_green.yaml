@@ -1,0 +1,25 @@
+include:
+  - "$SERVICE_PATH/deployment/workflows/initial.yaml"
+configuration:
+  INGRESS_TEMPLATE: "$BLUE_GREEN_INGRESS_PATH"
+trace:
+  title: Blue/green deployment
+  flavors: ["$K8S_FLAVOR", "$DNS_TYPE"]
+  default: false
+  job:
+    name: k8s-deployment-blue-green
+    namespace: "@context:scope.provider"
+    labels:
+      entity: deployment
+      strategy: blue_green
+      scope.provider: "@context:scope.provider"
+  groups:
+    - {key: setting-up, title: Setting up}
+    - {key: waiting-instances, title: Waiting for instances to be healthy}
+    - {key: switching-traffic, title: Switching traffic}
+    - {key: finalize, title: Finalize}
+steps:
+  - name: update blue deployment
+    type: script
+    file: "$SERVICE_PATH/deployment/scale_deployments"
+    after: create deployment

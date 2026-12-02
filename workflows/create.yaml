@@ -27,6 +27,11 @@ steps:
         type: environment
       - name: RULE_PATH
         type: environment
+  - name: "lease"
+    type: script
+    file: "$SERVICE_PATH/scripts/lease"
+    configuration:
+      LEASE_ACTION: acquire
   - name: "set_domain_in_service"
     type: script
     file: "$SERVICE_PATH/scripts/set_domain_in_service"
@@ -48,6 +53,13 @@ steps:
     post:
       name: wait ingress_reconciliation
       type: script
-      file: "$SERVICE_PATH/scripts/verify_ingress_reconciliation"
+      file: "$SERVICE_PATH/scripts/verify_or_reapply"
       configuration:
         IS_SERVICE_CREATION: true
+        VERIFY_OR_REAPPLY_RESTORE: "false"
+        VERIFY_SCOPE: all
+  - name: "last_successfully_applied"
+    type: script
+    file: "$SERVICE_PATH/scripts/last_successfully_applied"
+    configuration:
+      LAST_SUCCESSFULLY_APPLIED_ACTION: save
