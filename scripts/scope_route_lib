@@ -10,10 +10,14 @@ scope_main_route() {
   if [[ "$count" == "0" ]]; then
     return 0
   fi
-  main=$(jq -c --arg scope "$scope_id" 'map(select(.metadata.name | test("-\($scope)-(internet-facing|internal)$")))[0] // empty' <<<"$routes") || return 1
+  # The scope names it <slug>-<scope_id> or k-8-s-<slug>-<scope_id>-<visibility>.
+  main=$(jq -c --arg scope "$scope_id" 'map(select(.metadata.name | test("-\($scope)(-(internet-facing|internal))?$")))[0] // empty' <<<"$routes") || return 1
   if [[ -z "$main" ]]; then
+    if [[ "$count" != "1" ]]; then
+      echo "Error: scope $scope_id has $count HTTPRoutes and none is named <scope>-$scope_id: $(jq -r 'map(.metadata.namespace + "/" + .metadata.name) | join(", ")' <<<"$routes")" >&2
+      return 1
+    fi
     main=$(jq -c '.[0]' <<<"$routes") || return 1
-    [[ "$count" == "1" ]] || echo "⚠ No HTTPRoute of scope $scope_id is named k-8-s-<scope>-$scope_id-<visibility>; using $(jq -r '.metadata.namespace + "/" + .metadata.name' <<<"$main")" >&2
   fi
   echo "$main"
 }

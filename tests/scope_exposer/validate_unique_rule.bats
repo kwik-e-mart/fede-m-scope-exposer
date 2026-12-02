@@ -5,6 +5,7 @@ bats_require_minimum_version 1.5.0
 load '../helpers/common'
 
 ROUTES_CALL='get httproute -A -o json'
+GATEWAY_CALL='get gateway -n gateways gateway-public -o json'
 
 setup() {
   setup_common
@@ -13,6 +14,12 @@ setup() {
   export GATEWAY_NAME=gateway-public GATEWAY_NAMESPACE=gateways
   export RULE_PATHS='["/disputes","/claims/"]' PREVIOUS_RULE_PATHS='[]'
   export CONTEXT='{"service":{"attributes":{"rules":[{"path":"/orders","scope":"orders"}]}}}'
+  export ROUTE_NAMESPACE=apps
+  listeners_are '[{"name":"http","port":80,"allowedRoutes":{"namespaces":{"from":"Same"}}},{"name":"https","port":443,"allowedRoutes":{"namespaces":{"from":"All"}}}]'
+}
+
+listeners_are() {
+  mock_on kubectl "$GATEWAY_CALL" --stdout "$(jq -nc --argjson listeners "$1" '{spec: {listeners: $listeners}}')"
 }
 
 routes_are() {
@@ -145,3 +152,69 @@ route() {
   assert_no_next
   assert_output 'Error: could not read the HTTPRoutes to check path collisions'
 }
+
+sectioned() {
+  jq -c --arg section "$2" '.spec.parentRefs[0].sectionName = $section' <<<"$1"
+}
+
+@test "a route on a listener that only admits its own namespace does not collide" {
+  export RULE_PATHS='["/"]'
+  routes_are "$(sectioned "$(route redirect / '[]')" http)"
+
+  run_step "$SCRIPT"
+
+  assert_next
+}
+
+@test "a route on a listener open to all namespaces collides" {
+  export RULE_PATHS='["/"]'
+  routes_are "$(sectioned "$(route other / '[]')" https)"
+
+  run_step "$SCRIPT"
+
+  assert_no_next
+}
+
+@test "a route on a listener for another host does not collide" {
+  export RULE_PATHS='["/"]'
+  mock_reset kubectl "$GATEWAY_CALL"
+  listeners_are '[{"name":"other","hostname":"*.other.com","allowedRoutes":{"namespaces":{"from":"All"}}}]'
+  routes_are "$(sectioned "$(route other / '[]')" other)"
+
+  run_step "$SCRIPT"
+
+  assert_next
+}
+
+@test "an unreadable gateway counts every sectioned route" {
+  export RULE_PATHS='["/"]'
+  mock_reset kubectl "$GATEWAY_CALL"
+  mock_on kubectl "$GATEWAY_CALL" --rc 1 --stderr 'Forbidden'
+  routes_are "$(sectioned "$(route redirect / '[]')" http)"
+
+  run_step "$SCRIPT"
+
+  assert_no_next
+  assert_output <<EOF
+⚠ Could not read gateway gateways/gateway-public; every route attached to it counts as a possible collision
+Error: these paths are already routed for api.example.com on gateway gateways/gateway-public: / (HTTPRoute apps/redirect)
+EOF
+}
+
+@test "an empty matches list takes /" {
+  export RULE_PATHS='["/"]'
+  routes_are "$(jq -c '.spec.rules[0].matches = []' <<<"$(route other /x)")"
+
+  run_step "$SCRIPT"
+
+  assert_no_next
+}
+
+@test "hostnames compare without case" {
+  routes_are "$(route other /disputes '["API.Example.com"]')"
+
+  run_step "$SCRIPT"
+
+  assert_no_next
+}
+

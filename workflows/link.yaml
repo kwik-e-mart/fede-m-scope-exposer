@@ -41,9 +41,6 @@ steps:
         type: environment
       - name: PREVIOUS_RULE_PATHS
         type: environment
-  - name: "validate_unique_rule"
-    type: script
-    file: "$SERVICE_PATH/scripts/validate_unique_rule"
   - name: "build_httproute"
     type: script
     file: "$SERVICE_PATH/scripts/build_httproute"
@@ -54,6 +51,9 @@ steps:
         type: environment
       - name: ROUTE_NAMESPACE
         type: environment
+  - name: "validate_unique_rule"
+    type: script
+    file: "$SERVICE_PATH/scripts/validate_unique_rule"
   - name: apply
     type: script
     file: "$SERVICE_PATH/scripts/apply_httproute"

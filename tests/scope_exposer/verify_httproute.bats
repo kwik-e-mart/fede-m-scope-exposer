@@ -141,3 +141,14 @@ EOF
   assert_no_next
   [[ "${lines[${#lines[@]}-1]}" == '❌ The HTTPRoutes of link L1 were not deleted within 10s' ]] || false
 }
+
+@test "a False entry is not hidden by a True one for the same gateway" {
+  local route
+  route=$(route_status 2 "[$ACCEPTED,$RESOLVED]" | jq -c --argjson rejected '{"type":"Accepted","status":"False","reason":"NotAllowedByListeners","message":"no listener","observedGeneration":2}' \
+    '.status.parents += [{parentRef: {name: "gateway-public", namespace: "gateways", sectionName: "http"}, conditions: [$rejected]}]')
+  mock_on kubectl "$ROUTE_CALL" --stdout "$route"
+
+  run_step "$SCRIPT"
+
+  assert_no_next
+}

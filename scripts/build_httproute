@@ -23,6 +23,12 @@ if ! SCOPE_ROUTE=$(scope_main_route "$SCOPE_ID" <<<"$SCOPE_ROUTES"); then
 fi
 
 if [[ -z "$SCOPE_ROUTE" ]]; then
+  if ! EXISTING=$(link_routes "$LINK_ID"); then
+    exit 1
+  fi
+  if [[ "$EXISTING" != "[]" ]]; then
+    echo "⚠ Scope $SCOPE_ID has no HTTPRoute (deleted or not deployed): deleting the link's route, its paths will answer 404"
+  fi
   echo "Scope $SCOPE_ID has no HTTPRoute yet: the link publishes no route, so its paths answer 404 until the scope is deployed"
   ROUTE_ACTION=delete
   export ROUTE_ACTION
@@ -78,8 +84,8 @@ if ! ROUTE=$(jq -n \
   exit 1
 fi
 
-ROUTE_FILE="$OUTPUT_DIR/httproute-$LINK_ID.yaml"
-if ! mkdir -p "$OUTPUT_DIR" || ! echo "$ROUTE" | yq eval -P '.' > "$ROUTE_FILE"; then
+ROUTE_FILE="$OUTPUT_DIR/httproute-$LINK_ID.json"
+if ! mkdir -p "$OUTPUT_DIR" || ! echo "$ROUTE" > "$ROUTE_FILE"; then
   echo "Error: could not write $ROUTE_FILE"
   exit 1
 fi

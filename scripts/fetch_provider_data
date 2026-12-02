@@ -12,6 +12,11 @@ else
   PROVIDER_DATA=$(np provider list --categories container-orchestration --nrn "$NRN" --dimensions "$DIMENSION_FILTER" --format json | jq -r ".results[0]")
 fi
 
+if ! echo "$PROVIDER_DATA" | jq -e 'type == "object"' >/dev/null 2>&1; then
+  echo "Error: no container-orchestration provider found for $NRN"
+  exit 1
+fi
+
 K8S_NAMESPACE=$(echo "$PROVIDER_DATA" | jq -r .attributes.cluster.namespace)
 
 VISIBILITY=$(echo "$CONTEXT" | jq -r --arg default "internet-facing" '.parameters.visibility // .service.attributes.visibility // $default')

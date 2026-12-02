@@ -32,7 +32,7 @@ scope_route() {
 BLUE_GREEN='[{"group":"","kind":"Service","name":"d-101-500","port":8080,"weight":80},{"group":"","kind":"Service","name":"d-101-600","port":8080,"weight":20}]'
 
 rendered() {
-  yq -o=json '.' "$OUTPUT_DIR/httproute-L1.yaml" | jq -c "$1"
+  jq -c "$1" "$OUTPUT_DIR/httproute-L1.json"
 }
 
 @test "the link route copies the scope's backends and weights and matches every path" {
@@ -53,11 +53,12 @@ rendered() {
 
   run bash -c "source '$SCRIPT' && echo \"\$ROUTE_ACTION \$ROUTE_NAMESPACE \$ROUTE_FILE\""
 
-  assert_same last "apply apps $OUTPUT_DIR/httproute-L1.yaml" "${lines[${#lines[@]}-1]}"
+  assert_same last "apply apps $OUTPUT_DIR/httproute-L1.json" "${lines[${#lines[@]}-1]}"
 }
 
 @test "a scope without a route publishes nothing so its paths answer 404" {
   scope_routes_are
+  mock_on kubectl 'get httproute -A -l link_id=L1 -o json' --stdout '{"items":[]}'
 
   run bash -c "source '$SCRIPT' && echo \"action=\$ROUTE_ACTION\""
 
@@ -65,7 +66,7 @@ rendered() {
 Scope 101 has no HTTPRoute yet: the link publishes no route, so its paths answer 404 until the scope is deployed
 action=delete
 EOF
-  [[ ! -e "$OUTPUT_DIR/httproute-L1.yaml" ]] || false
+  [[ ! -e "$OUTPUT_DIR/httproute-L1.json" ]] || false
 }
 
 @test "stable-service routes are ignored and the main route is chosen by name" {
@@ -115,4 +116,32 @@ EOF
 
   assert_no_next
   assert_output 'Error: service svc-1 has no domain in its attributes'
+}
+
+@test "a scope that lost its route warns that the link's route is deleted" {
+  scope_routes_are
+  mock_on kubectl 'get httproute -A -l link_id=L1 -o json' --stdout '{"items":[{"metadata":{"namespace":"apps","name":"exposer-svc-1-L1"}}]}'
+
+  run bash -c "source '$SCRIPT' && echo \"action=\$ROUTE_ACTION\""
+
+  [[ "${lines[0]}" == "⚠ Scope 101 has no HTTPRoute (deleted or not deployed): deleting the link's route, its paths will answer 404" ]] || false
+  [[ "${lines[${#lines[@]}-1]}" == "action=delete" ]] || false
+}
+
+@test "the s2s name <slug>-<scope_id> is the main route" {
+  scope_routes_are "$(scope_route other-route '[{"name":"other","port":8080}]')" "$(scope_route echo-101 "$BLUE_GREEN")"
+
+  run_step "$SCRIPT"
+
+  assert_next
+  assert_same backends "$BLUE_GREEN" "$(rendered '.spec.rules[0].backendRefs')"
+}
+
+@test "several routes without the scope name fail instead of guessing" {
+  scope_routes_are "$(scope_route a '[{"name":"a","port":8080}]')" "$(scope_route b '[{"name":"b","port":8080}]')"
+
+  run_step "$SCRIPT"
+
+  assert_no_next
+  assert_output 'Error: scope 101 has 2 HTTPRoutes and none is named <scope>-101: apps/a, apps/b'
 }

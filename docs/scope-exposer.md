@@ -58,13 +58,18 @@ own objects by `scope_id`, and the [reference guard](scope-overrides.md#referenc
 must see link routes as external.
 
 The scope's main route is the one labeled `scope_id=<id>` without
-`nullplatform.io/stable-service=true`, preferring the name
-`k-8-s-<scope>-<scope_id>-<visibility>`. Copying its backends makes blue-green
-follow the scope: each traffic step refreshes the link and the weights match.
+`nullplatform.io/stable-service=true`, named `<slug>-<scope_id>` or
+`k-8-s-<slug>-<scope_id>-<visibility>`. A single candidate is used whatever its
+name; several without that name fail instead of guessing. Copying its backends
+makes blue-green follow the scope: each traffic step refreshes the link and the
+weights match.
 
 A scope without a route (not deployed yet, or deleted) publishes nothing: the
-link's routes are deleted and its paths answer 404 at the gateway. The paths stay
-registered, and the first deployment's refresh creates the route.
+link's routes are deleted, with a ⚠ line if one existed, and its paths answer 404
+at the gateway. That is what the deployment `delete` needs: a route left pointing
+to deleted Services would answer 503. The paths stay registered, and the first
+deployment's refresh creates the route. A link or scope id missing from the
+action context fails before anything is read.
 
 Gateway, from the `container-orchestration` provider (same keys as the scope):
 
@@ -73,6 +78,12 @@ Gateway, from the `container-orchestration` provider (same keys as the scope):
 | `internet-facing` | `gateway.public_name` | `PUBLIC_GATEWAY_NAME` or `gateway-public` |
 | `internal` | `gateway.private_name` | `PRIVATE_GATEWAY_NAME` or `gateway-internal` |
 | Both (namespace) | `gateway.namespace` | `GATEWAY_NAMESPACE` or `gateways` |
+
+The exposer uses its own visibility, not the scope's, so a private scope can be
+published on the public gateway. Only `container-orchestration` is read; where the
+scope's gateways come from the `scope-configurations` provider, set
+`PUBLIC_GATEWAY_NAME`/`PRIVATE_GATEWAY_NAME` in [`values.yaml`](../values.yaml)
+(for example `gateway-private`). A missing provider fails the action.
 
 The gateway must have a listener whose hostname and certificate cover the
 exposer domain, and DNS for that domain must point to the gateway.
@@ -85,10 +96,16 @@ update only (refresh skips it, so it never blocks a deployment):
 1. A path declared twice by the link fails.
 2. A path in `attributes.rules` owned by another scope fails.
 3. A path routed by another HTTPRoute on the same gateway and host fails, naming
-   that route. Hosts match exactly, through a wildcard (`*.example.com` covers any
-   depth) or a route without `hostnames`. A trailing `/` is ignored; `Exact` and
-   `PathPrefix` both count. Nested prefixes (`/a` and `/a/b`) do not collide:
-   the longest wins.
+   that route. Hosts match without case, exactly, through a wildcard
+   (`*.example.com` covers any depth) or a route without `hostnames`. A trailing
+   `/` is ignored; `Exact` and `PathPrefix` both count, and a rule without
+   matches counts as `/`. Nested prefixes (`/a` and `/a/b`) do not collide: the
+   longest wins.
+4. A foreign route bound by `sectionName` to a listener the link cannot join
+   does not compete: a listener for another host, or one with
+   `allowedRoutes.namespaces.from: Same` when the link's route is in another
+   namespace (the `http` redirect routes of the gateways). If the Gateway cannot
+   be read, every attached route counts, with a ⚠ line.
 
 Gateway API does not reject duplicates: the oldest route wins and the other can
 still report `Accepted=True`. That is why this check runs before applying.
@@ -102,7 +119,7 @@ A route list that cannot be read fails the link.
 | Status per `parentRef` | Result |
 | --- | --- |
 | `Accepted=True` and `ResolvedRefs=True` | Passes once every parent reports both |
-| `Accepted=False` | Fails at once with reason and message (for example `NotAllowedByListeners`) |
+| `Accepted=False` in any status entry of the parent | Fails at once with reason and message (for example `NotAllowedByListeners`) |
 | `ResolvedRefs=False` | Fails at once (for example a missing backend Service) |
 | No status, or status of an older generation | Waits; fails when the wait ends |
 
@@ -125,7 +142,7 @@ before patching and changes only the link's paths.
 
 The agent needs, on `httproutes.gateway.networking.k8s.io`: `get`, `list`
 (cluster-wide, for collisions and to find a link's routes), `create`, `update`,
-`patch` and `delete`. The [reference guard](scope-overrides.md#reference-guard)
+`patch` and `delete`; and `get` on the exposer's Gateway. The [reference guard](scope-overrides.md#reference-guard)
 also lists HTTPRoutes and Services in the scope namespace.
 
 ## Diagnosis

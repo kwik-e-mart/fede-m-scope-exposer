@@ -31,23 +31,40 @@ if ! ROUTES=$(kubectl get httproute -A -o json); then
   exit 1
 fi
 
+# Listeners tell which foreign sections the link's route can share; unreadable means all of them.
+if ! GATEWAY=$(kubectl get gateway -n "$GATEWAY_NAMESPACE" "$GATEWAY_NAME" -o json 2>/dev/null) || ! jq -e '.spec.listeners | arrays' <<<"$GATEWAY" >/dev/null 2>&1; then
+  echo "⚠ Could not read gateway $GATEWAY_NAMESPACE/$GATEWAY_NAME; every route attached to it counts as a possible collision"
+  GATEWAY='{}'
+fi
+
 if ! COLLISIONS=$(echo "$ROUTES" | jq -er \
   --arg link_id "$LINK_ID" \
   --arg domain "$SERVICE_DOMAIN" \
   --arg gateway "$GATEWAY_NAME" \
   --arg gateway_namespace "$GATEWAY_NAMESPACE" \
+  --arg route_namespace "${ROUTE_NAMESPACE:-}" \
+  --argjson listeners "$(jq -c '.spec.listeners // null' <<<"$GATEWAY")" \
   --argjson paths "$RULE_PATHS" '
   def norm: if . == "/" then . else rtrimstr("/") end;
   # Gateway API wildcards match one or more labels: *.example.com covers a.b.example.com.
   def host_matches($host):
-    . == $host or (startswith("*.") and (.[1:] as $suffix | $host | endswith($suffix)));
+    ascii_downcase as $pattern | $host | ascii_downcase as $host | $pattern | . == $host or (startswith("*.") and (.[1:] as $suffix | $host | endswith($suffix)));
+  # A foreign route bound to a listener the link cannot join (other host, or Same namespace) does not compete.
+  def shares_section:
+    if .sectionName == null or $listeners == null then true
+    else (.sectionName as $section | [$listeners[] | select(.name == $section)][0]) as $listener
+      | if $listener == null then true
+        elif ($listener.hostname // null) != null and ($listener.hostname | host_matches($domain) | not) then false
+        elif ($listener.allowedRoutes.namespaces.from // "Same") == "Same" and $route_namespace != "" and $route_namespace != $gateway_namespace then false
+        else true end
+    end;
   ($paths | map(norm)) as $mine
   | [ .items[]
       | . as $route
       | select(.metadata.labels.link_id != $link_id)
-      | select(any(.spec.parentRefs[]?; .name == $gateway and (.namespace // $route.metadata.namespace) == $gateway_namespace))
+      | select(any(.spec.parentRefs[]?; .name == $gateway and (.namespace // $route.metadata.namespace) == $gateway_namespace and shares_section))
       | select((.spec.hostnames // []) as $hosts | ($hosts | length) == 0 or any($hosts[]; host_matches($domain)))
-      | (.spec.rules // [])[] | (.matches // [{path: {type: "PathPrefix", value: "/"}}])[]
+      | (.spec.rules // [])[] | ((.matches // []) | if length == 0 then [{path: {type: "PathPrefix", value: "/"}}] else . end)[]
       | (.path // {type: "PathPrefix", value: "/"}) as $path
       | select(($path.value // "/" | norm) as $value | $mine | index($value) != null)
       | "\($path.value) (HTTPRoute \($route.metadata.namespace)/\($route.metadata.name))"

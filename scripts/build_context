@@ -18,7 +18,7 @@ CONTEXT=$(echo "$CONTEXT" | jq \
           --arg visibility "$VISIBILITY" \
           '. + {k8s_namespace: $k8s_namespace, gateway_name: $gateway_name, gateway_namespace: $gateway_namespace, visibility: $visibility}')
 
-SERVICE_DOMAIN=$(echo "$CONTEXT" | jq -r '.service.attributes.domain // .parameters.domain // empty')
+SERVICE_DOMAIN=$(echo "$CONTEXT" | jq -r '.service.attributes.domain // .parameters.domain // empty | ascii_downcase')
 ROUTE_NAME="exposer-$SERVICE_ID-$LINK_ID"
 
 SCOPE_ID=$(echo "$CONTEXT" | jq -r .tags.scope_id)
@@ -46,6 +46,16 @@ PREVIOUS_RULE_PATHS=$(echo "$STORED_ATTRIBUTES" | jq -c '
   [ .path ] + (.additional_paths // [])
   | map(select(. != null and . != ""))
 ')
+
+for required in SERVICE_ID LINK_ID SCOPE_ID; do
+  if [[ "$required" != SERVICE_ID && "$(echo "$CONTEXT" | jq -r '.link == null')" == true ]]; then
+    continue
+  fi
+  if [[ -z "${!required}" || "${!required}" == null ]]; then
+    echo "Error: $required is missing from the action context"
+    exit 1
+  fi
+done
 
 export OUTPUT_DIR="$SERVICE_PATH/output/$SERVICE_NAME-$SERVICE_ID/$ACTION_NAME-$ACTION_ID"
 

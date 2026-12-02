@@ -20,7 +20,9 @@ parents_status() {
         | select(.parentRef.name == $name and (.parentRef.namespace // $route.metadata.namespace) == $namespace)
         | .conditions[]?
         | select(.observedGeneration == $generation) ] as $conditions
-    | def condition($type): ([$conditions[] | select(.type == $type)][0] // {status: "Unknown", reason: "", message: ""});
+    | def condition($type):
+        [$conditions[] | select(.type == $type)] as $found
+        | ([$found[] | select(.status == "False")][0] // [$found[] | select(.status == "True")][0] // {status: "Unknown", reason: "", message: ""});
       [ "\($namespace)/\($name)",
         condition("Accepted").status, (condition("Accepted") | "\(.reason): \(.message)"),
         condition("ResolvedRefs").status, (condition("ResolvedRefs") | "\(.reason): \(.message)") ]
