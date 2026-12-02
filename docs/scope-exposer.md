@@ -85,8 +85,8 @@ scope's gateways come from the `scope-configurations` provider, set
 `PUBLIC_GATEWAY_NAME`/`PRIVATE_GATEWAY_NAME` in [`values.yaml`](../values.yaml)
 (for example `gateway-private`). A missing provider fails the action.
 
-The gateway must have a listener whose hostname and certificate cover the
-exposer domain, and DNS for that domain must point to the gateway.
+The client provides the gateway listener whose hostname and certificate cover
+the exposer domain, and the DNS record that points that domain to the gateway.
 
 ## Path collisions
 
@@ -141,7 +141,7 @@ before patching and changes only the link's paths.
 
 ## Permissions
 
-The agent needs, on `httproutes.gateway.networking.k8s.io`: `get`, `list`
+The client grants the agent, on `httproutes.gateway.networking.k8s.io`: `get`, `list`
 (cluster-wide, for collisions and to find a link's routes), `create`, `update`,
 `patch` and `delete`; and `get` on the exposer's Gateway. The [reference guard](scope-overrides.md#reference-guard)
 also lists HTTPRoutes and Services in the scope namespace.
