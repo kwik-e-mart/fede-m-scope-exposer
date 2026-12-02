@@ -5,7 +5,11 @@ steps:
     output:
       - name: K8S_NAMESPACE
         type: environment
-      - name: ALB_NAME
+      - name: VISIBILITY
+        type: environment
+      - name: GATEWAY_NAME
+        type: environment
+      - name: GATEWAY_NAMESPACE
         type: environment
   - name: "build context"
     type: script
@@ -14,6 +18,8 @@ steps:
       - name: SERVICE_ID
         type: environment
       - name: SERVICE_NAME
+        type: environment
+      - name: SERVICE_DOMAIN
         type: environment
       - name: ACTION_ID
         type: environment
@@ -27,50 +33,27 @@ steps:
         type: environment
       - name: SCOPE_SLUG
         type: environment
+      - name: ROUTE_NAME
+        type: environment
       - name: RULE_PATH
         type: environment
       - name: RULE_PATHS
         type: environment
       - name: PREVIOUS_RULE_PATHS
         type: environment
-  - name: "lease"
-    type: script
-    file: "$SERVICE_PATH/scripts/lease"
-    configuration:
-      LEASE_ACTION: acquire
-  - name: "build_template"
-    type: script
-    file: "$SERVICE_PATH/scripts/build_ingress_without_rule"
-    output:
-      - name: INGRESS_FILE
-        type: file
-        file: "$OUTPUT_DIR/ingress-$SERVICE_ID-$SCOPE_ID-public.yaml"
   - name: apply
     type: script
-    file: "$SERVICE_PATH/scripts/apply"
+    file: "$SERVICE_PATH/scripts/apply_httproute"
     configuration:
-      ACTION: apply
-      DRY_RUN: false
-    pre:
-      name: lease_check
-      type: script
-      file: "$SERVICE_PATH/scripts/lease"
-      configuration:
-        LEASE_ACTION: assert
+      ROUTE_ACTION: delete
     post:
-      name: wait ingress_reconciliation
+      name: wait httproute deleted
       type: script
-      file: "$SERVICE_PATH/scripts/verify_or_reapply"
+      file: "$SERVICE_PATH/scripts/verify_httproute"
       configuration:
-        RECONCILIATION_EXPECTATION: absent
+        ROUTE_ACTION: delete
   - name: "add_rule_to_service"
     type: script
     file: "$SERVICE_PATH/scripts/update_service"
     configuration:
       ACTION: remove
-  - name: "last_successfully_applied"
-    type: script
-    file: "$SERVICE_PATH/scripts/last_successfully_applied"
-    configuration:
-      LAST_SUCCESSFULLY_APPLIED_ACTION: save
-      LAST_SUCCESSFULLY_APPLIED_SCOPE: link

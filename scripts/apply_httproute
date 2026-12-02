@@ -1,0 +1,36 @@
+#!/bin/bash
+
+set -euo pipefail
+
+source "$(dirname "${BASH_SOURCE[0]}")/scope_route_lib"
+
+if ! EXISTING=$(link_routes "$LINK_ID"); then
+  exit 1
+fi
+
+KEEP=""
+if [[ "$ROUTE_ACTION" == "apply" ]]; then
+  if ! kubectl apply -f "$ROUTE_FILE"; then
+    echo "Error: could not apply HTTPRoute $ROUTE_NAMESPACE/$ROUTE_NAME"
+    exit 1
+  fi
+  KEEP="$ROUTE_NAMESPACE/$ROUTE_NAME"
+elif [[ "$ROUTE_ACTION" != "delete" ]]; then
+  echo "Error: unknown ROUTE_ACTION '$ROUTE_ACTION'"
+  exit 1
+fi
+
+# Deletes the link's routes other than the applied one (e.g. after the scope moved namespace).
+STALE=$(echo "$EXISTING" | jq -r --arg keep "$KEEP" '.[] | select("\(.namespace)/\(.name)" != $keep) | "\(.namespace) \(.name)"')
+while read -r namespace name; do
+  [[ -n "$namespace" ]] || continue
+  echo "Deleting HTTPRoute $namespace/$name of link $LINK_ID"
+  if ! kubectl delete httproute -n "$namespace" "$name" --ignore-not-found; then
+    echo "Error: could not delete HTTPRoute $namespace/$name"
+    exit 1
+  fi
+done <<<"$STALE"
+
+if [[ "$ROUTE_ACTION" == "delete" && -z "$STALE" ]]; then
+  echo "Link $LINK_ID has no HTTPRoute to delete"
+fi

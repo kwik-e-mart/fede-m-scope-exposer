@@ -1,14 +1,4 @@
-include:
-  - "$SERVICE_PATH/workflows/create.yaml"
 steps:
-  - name: apply
-    configuration:
-      ACTION: delete
-  - name: "last_successfully_applied"
-    configuration:
-      LAST_SUCCESSFULLY_APPLIED_ACTION: delete
-  - name: "delete lease"
+  - name: "delete leftover routes"
     type: script
-    file: "$SERVICE_PATH/scripts/lease"
-    configuration:
-      LEASE_ACTION: delete
+    file: "$SERVICE_PATH/scripts/delete_service_routes"

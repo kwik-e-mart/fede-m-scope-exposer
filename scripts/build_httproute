@@ -1,0 +1,91 @@
+#!/bin/bash
+
+set -euo pipefail
+
+source "$(dirname "${BASH_SOURCE[0]}")/scope_route_lib"
+
+if [[ "$RULE_PATHS" == "[]" ]]; then
+  echo "Error: the link does not declare any non-empty path"
+  exit 1
+fi
+
+if [[ -z "${SERVICE_DOMAIN:-}" ]]; then
+  echo "Error: service $SERVICE_ID has no domain in its attributes"
+  exit 1
+fi
+
+if ! SCOPE_ROUTES=$(kubectl get httproute -A -l "scope_id=$SCOPE_ID" -o json); then
+  echo "Error: could not list the HTTPRoutes of scope $SCOPE_ID"
+  exit 1
+fi
+if ! SCOPE_ROUTE=$(scope_main_route "$SCOPE_ID" <<<"$SCOPE_ROUTES"); then
+  exit 1
+fi
+
+if [[ -z "$SCOPE_ROUTE" ]]; then
+  echo "Scope $SCOPE_ID has no HTTPRoute yet: the link publishes no route, so its paths answer 404 until the scope is deployed"
+  ROUTE_ACTION=delete
+  export ROUTE_ACTION
+  return 0 2>/dev/null || exit 0
+fi
+
+ROUTE_NAMESPACE=$(echo "$SCOPE_ROUTE" | jq -r .metadata.namespace)
+BACKEND_REFS=$(echo "$SCOPE_ROUTE" | jq -c '.spec.rules[0].backendRefs // []')
+
+if [[ "$BACKEND_REFS" == "[]" ]]; then
+  echo "Error: HTTPRoute $ROUTE_NAMESPACE/$(echo "$SCOPE_ROUTE" | jq -r .metadata.name) of scope $SCOPE_ID has no backendRefs to copy"
+  exit 1
+fi
+
+echo "Publishing paths $RULE_PATHS on $SERVICE_DOMAIN for scope $SCOPE_ID with backends $(echo "$BACKEND_REFS" | jq -c 'map("\(.name):\(.port) weight=\(.weight // 1)")')"
+
+if ! ROUTE=$(jq -n \
+  --arg name "$ROUTE_NAME" \
+  --arg namespace "$ROUTE_NAMESPACE" \
+  --arg service "$SERVICE_NAME" \
+  --arg service_id "$SERVICE_ID" \
+  --arg link_id "$LINK_ID" \
+  --arg scope_id "$SCOPE_ID" \
+  --arg domain "$SERVICE_DOMAIN" \
+  --arg gateway "$GATEWAY_NAME" \
+  --arg gateway_namespace "$GATEWAY_NAMESPACE" \
+  --argjson paths "$RULE_PATHS" \
+  --argjson backends "$BACKEND_REFS" '
+  {
+    apiVersion: "gateway.networking.k8s.io/v1",
+    kind: "HTTPRoute",
+    metadata: {
+      name: $name,
+      namespace: $namespace,
+      labels: {
+        nullplatform: "true",
+        service: $service,
+        service_id: $service_id,
+        link_id: $link_id,
+        exposer_scope_id: $scope_id
+      }
+    },
+    spec: {
+      parentRefs: [{group: "gateway.networking.k8s.io", kind: "Gateway", name: $gateway, namespace: $gateway_namespace}],
+      hostnames: [$domain],
+      rules: [{
+        matches: ($paths | map({path: {type: "PathPrefix", value: .}})),
+        backendRefs: $backends
+      }]
+    }
+  }'); then
+  echo "Error: could not render the HTTPRoute of link $LINK_ID"
+  exit 1
+fi
+
+ROUTE_FILE="$OUTPUT_DIR/httproute-$LINK_ID.yaml"
+if ! mkdir -p "$OUTPUT_DIR" || ! echo "$ROUTE" | yq eval -P '.' > "$ROUTE_FILE"; then
+  echo "Error: could not write $ROUTE_FILE"
+  exit 1
+fi
+echo "HTTPRoute saved to: $ROUTE_FILE"
+
+ROUTE_ACTION=apply
+export ROUTE_ACTION
+export ROUTE_FILE
+export ROUTE_NAMESPACE

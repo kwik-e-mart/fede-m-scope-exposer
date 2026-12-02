@@ -1,0 +1,11 @@
+#!/bin/bash
+
+set -euo pipefail
+
+SERVICE_ID=$(echo "$CONTEXT" | jq -r .service.id)
+
+# Links are deleted before the service, so this only sweeps routes an interrupted unlink left behind.
+if ! kubectl delete httproute -A -l "service_id=$SERVICE_ID" --ignore-not-found; then
+  echo "Error: could not delete the HTTPRoutes of service $SERVICE_ID"
+  exit 1
+fi

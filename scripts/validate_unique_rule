@@ -24,3 +24,41 @@ if [[ -n "$TAKEN" ]]; then
   echo "Error: these paths are already published by another scope: $TAKEN"
   exit 1
 fi
+
+# Gateway API does not reject a duplicated host+path: the oldest route wins and the other can stay Accepted.
+if ! ROUTES=$(kubectl get httproute -A -o json); then
+  echo "Error: could not list the HTTPRoutes to check path collisions"
+  exit 1
+fi
+
+if ! COLLISIONS=$(echo "$ROUTES" | jq -er \
+  --arg link_id "$LINK_ID" \
+  --arg domain "$SERVICE_DOMAIN" \
+  --arg gateway "$GATEWAY_NAME" \
+  --arg gateway_namespace "$GATEWAY_NAMESPACE" \
+  --argjson paths "$RULE_PATHS" '
+  def norm: if . == "/" then . else rtrimstr("/") end;
+  # Gateway API wildcards match one or more labels: *.example.com covers a.b.example.com.
+  def host_matches($host):
+    . == $host or (startswith("*.") and (.[1:] as $suffix | $host | endswith($suffix)));
+  ($paths | map(norm)) as $mine
+  | [ .items[]
+      | . as $route
+      | select(.metadata.labels.link_id != $link_id)
+      | select(any(.spec.parentRefs[]?; .name == $gateway and (.namespace // $route.metadata.namespace) == $gateway_namespace))
+      | select((.spec.hostnames // []) as $hosts | ($hosts | length) == 0 or any($hosts[]; host_matches($domain)))
+      | (.spec.rules // [])[] | (.matches // [{path: {type: "PathPrefix", value: "/"}}])[]
+      | (.path // {type: "PathPrefix", value: "/"}) as $path
+      | select(($path.value // "/" | norm) as $value | $mine | index($value) != null)
+      | "\($path.value) (HTTPRoute \($route.metadata.namespace)/\($route.metadata.name))"
+    ]
+  | unique | join(", ")
+' 2>/dev/null); then
+  echo "Error: could not read the HTTPRoutes to check path collisions"
+  exit 1
+fi
+
+if [[ -n "$COLLISIONS" ]]; then
+  echo "Error: these paths are already routed for $SERVICE_DOMAIN on gateway $GATEWAY_NAMESPACE/$GATEWAY_NAME: $COLLISIONS"
+  exit 1
+fi

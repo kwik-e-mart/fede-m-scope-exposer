@@ -55,7 +55,7 @@ run_resolved_workflow() {
 }
 
 HEADER="LINK SPECIFICATION ID: $SPEC, SCOPE_NRN: $NRN"
-PUBLIC='El scope es público, sincronizando el ingress público'
+PUBLIC='El scope es público, sincronizando la ruta pública'
 LIST_CALL="np link list --nrn $NRN --limit 200 --format json"
 
 rollback_steps_before_sync() {
@@ -141,7 +141,7 @@ $PUBLIC
 Link L1 del exposer en estado active
 Refresh action-L1 creado para el link L1
 Refresh action-L1 del link L1 en estado success a los 0s
-✅ Ingress público sincronizado para el link L1
+✅ Ruta pública sincronizada para el link L1
 step verify_unreferenced_versions
 step print_deployment_error_hints
 NEXT

@@ -107,13 +107,3 @@ EOF
   assert_output 'Error: could not read service svc-1 to update its rules; the service was not patched'
   assert_calls "np $SERVICE_READ"
 }
-
-@test "rebuild replaces the rules on the current attributes" {
-  export ACTION=rebuild REBUILT_RULES='[{"path":"/orders","scope":"orders"}]'
-  mock_on np "$SERVICE_READ" --stdout '{"id": "svc-1", "attributes": {"domain": "api.example.com", "visibility": "internal", "rules": [{"path": "/stale", "scope": "old"}]}}'
-
-  run_step "$SCRIPT"
-
-  assert_next
-  assert_same body "$(jq -nc --arg nrn "$ENTITY_NRN" '{attributes: {domain: "api.example.com", visibility: "internal", rules: [{path: "/orders", scope: "orders"}]}, entity_nrn: $nrn}')" "$(patched_body)"
-}

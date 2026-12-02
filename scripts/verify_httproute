@@ -1,0 +1,90 @@
+#!/bin/bash
+
+set -euo pipefail
+
+source "$(dirname "${BASH_SOURCE[0]}")/scope_route_lib"
+
+MAX_WAIT_SECONDS=${HTTPROUTE_WAIT_SECONDS:-120}
+CHECK_INTERVAL=${HTTPROUTE_CHECK_INTERVAL:-5}
+
+# One line per parentRef: gateway, Accepted and ResolvedRefs of the current generation ("Unknown" if not reported yet).
+parents_status() {
+  jq -r '
+    . as $route
+    | .metadata.generation as $generation
+    | (.status.parents // []) as $statuses
+    | .spec.parentRefs[]
+    | (.namespace // $route.metadata.namespace) as $namespace
+    | .name as $name
+    | [ $statuses[]
+        | select(.parentRef.name == $name and (.parentRef.namespace // $route.metadata.namespace) == $namespace)
+        | .conditions[]?
+        | select(.observedGeneration == $generation) ] as $conditions
+    | def condition($type): ([$conditions[] | select(.type == $type)][0] // {status: "Unknown", reason: "", message: ""});
+      [ "\($namespace)/\($name)",
+        condition("Accepted").status, (condition("Accepted") | "\(.reason): \(.message)"),
+        condition("ResolvedRefs").status, (condition("ResolvedRefs") | "\(.reason): \(.message)") ]
+    | @tsv'
+}
+
+wait_accepted() {
+  local elapsed=0 route statuses gateway accepted accepted_detail resolved resolved_detail pending
+  echo "Waiting up to ${MAX_WAIT_SECONDS}s for HTTPRoute $ROUTE_NAMESPACE/$ROUTE_NAME to be Accepted"
+  while true; do
+    if route=$(kubectl get httproute -n "$ROUTE_NAMESPACE" "$ROUTE_NAME" -o json) && statuses=$(parents_status <<<"$route"); then
+      pending=""
+      while IFS=$'\t' read -r gateway accepted accepted_detail resolved resolved_detail; do
+        [[ -n "$gateway" ]] || continue
+        if [[ "$accepted" == "False" ]]; then
+          echo "❌ HTTPRoute $ROUTE_NAMESPACE/$ROUTE_NAME rejected by gateway $gateway (Accepted=False, $accepted_detail)"
+          exit 1
+        fi
+        if [[ "$resolved" == "False" ]]; then
+          echo "❌ HTTPRoute $ROUTE_NAMESPACE/$ROUTE_NAME has unresolved backends on gateway $gateway (ResolvedRefs=False, $resolved_detail)"
+          exit 1
+        fi
+        if [[ "$accepted" != "True" || "$resolved" != "True" ]]; then
+          pending+="$gateway (Accepted=$accepted, ResolvedRefs=$resolved) "
+        fi
+      done <<<"$statuses"
+      if [[ -z "$pending" && -n "$statuses" ]]; then
+        echo "✅ HTTPRoute $ROUTE_NAMESPACE/$ROUTE_NAME Accepted with resolved backends"
+        return 0
+      fi
+      echo "Waiting for ${pending:-a gateway status}(${elapsed}s/${MAX_WAIT_SECONDS}s)"
+    else
+      echo "Could not read HTTPRoute $ROUTE_NAMESPACE/$ROUTE_NAME (${elapsed}s/${MAX_WAIT_SECONDS}s)"
+    fi
+    if (( elapsed >= MAX_WAIT_SECONDS )); then
+      echo "❌ HTTPRoute $ROUTE_NAMESPACE/$ROUTE_NAME was not Accepted within ${MAX_WAIT_SECONDS}s"
+      exit 1
+    fi
+    sleep "$CHECK_INTERVAL"
+    elapsed=$((elapsed + CHECK_INTERVAL))
+  done
+}
+
+wait_deleted() {
+  local elapsed=0 remaining
+  while true; do
+    if remaining=$(link_routes "$LINK_ID"); then
+      if [[ "$remaining" == "[]" ]]; then
+        echo "✅ Link $LINK_ID has no HTTPRoute left"
+        return 0
+      fi
+      echo "Waiting for $(echo "$remaining" | jq -r 'map("\(.namespace)/\(.name)") | join(", ")') to be deleted (${elapsed}s/${MAX_WAIT_SECONDS}s)"
+    fi
+    if (( elapsed >= MAX_WAIT_SECONDS )); then
+      echo "❌ The HTTPRoutes of link $LINK_ID were not deleted within ${MAX_WAIT_SECONDS}s"
+      exit 1
+    fi
+    sleep "$CHECK_INTERVAL"
+    elapsed=$((elapsed + CHECK_INTERVAL))
+  done
+}
+
+if [[ "$ROUTE_ACTION" == "apply" ]]; then
+  wait_accepted
+else
+  wait_deleted
+fi

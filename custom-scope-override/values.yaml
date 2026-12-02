@@ -32,13 +32,12 @@ configuration:
   LOGS_CLOUDWATCH_REGION: "{{ .region }}"
   $: "$" # this is necessary to expand the expression $$ to $
   LINK_SPECIFICATION_ID: b229c8c8-101a-4dab-b0b0-7aa2e23d1bc1
-  # The action limit must cover the exposer's own lock wait plus the action.
   EXPOSER_LINK_WAIT_SECONDS: "360"
-  EXPOSER_ACTION_WAIT_SECONDS: "1050"
+  EXPOSER_ACTION_WAIT_SECONDS: "420"
   # warn logs references or errors and continues; enforce stops the delete.
   EXPOSER_REFERENCE_GUARD: warn
   # Change it where the exposer is not next to this bundle.
-  INGRESS_SERVICE_REFS_PATH: "$OVERRIDES_PATH/../scripts/ingress_service_refs"
+  ROUTE_SERVICE_REFS_PATH: "$OVERRIDES_PATH/../scripts/route_service_refs"
   RECOVERY_SCOPE_SUFFIX: "recovery"
   IAM:
     ENABLED: true
