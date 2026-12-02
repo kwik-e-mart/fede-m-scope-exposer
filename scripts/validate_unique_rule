@@ -32,7 +32,14 @@ if ! ROUTES=$(kubectl get httproute -A -o json); then
 fi
 
 # Listeners tell which foreign sections the link's route can share; unreadable means all of them.
-if ! GATEWAY=$(kubectl get gateway -n "$GATEWAY_NAMESPACE" "$GATEWAY_NAME" -o json 2>/dev/null) || ! jq -e '.spec.listeners | arrays' <<<"$GATEWAY" >/dev/null 2>&1; then
+if ! GATEWAY=$(kubectl get gateway -n "$GATEWAY_NAMESPACE" "$GATEWAY_NAME" -o json 2>&1); then
+  if [[ "$GATEWAY" == *NotFound* ]]; then
+    echo "Error: gateway $GATEWAY_NAMESPACE/$GATEWAY_NAME does not exist; check the gateway names in the provider or values.yaml"
+    exit 1
+  fi
+  GATEWAY=''
+fi
+if ! jq -e '.spec.listeners | arrays' <<<"$GATEWAY" >/dev/null 2>&1; then
   echo "⚠ Could not read gateway $GATEWAY_NAMESPACE/$GATEWAY_NAME; every route attached to it counts as a possible collision"
   GATEWAY='{}'
 fi

@@ -105,7 +105,8 @@ update only (refresh skips it, so it never blocks a deployment):
    does not compete: a listener for another host, or one with
    `allowedRoutes.namespaces.from: Same` when the link's route is in another
    namespace (the `http` redirect routes of the gateways). If the Gateway cannot
-   be read, every attached route counts, with a ⚠ line.
+   be read, every attached route counts, with a ⚠ line; if it does not exist, the
+   link fails.
 
 Gateway API does not reject duplicates: the oldest route wins and the other can
 still report `Accepted=True`. That is why this check runs before applying.
@@ -151,6 +152,7 @@ also lists HTTPRoutes and Services in the scope namespace.
 | --- | --- |
 | Link fails with `Accepted=False` | Gateway listener hostname or `allowedRoutes` do not admit the domain or namespace |
 | Link fails with `ResolvedRefs=False` | `kubectl get svc -n <ns>` for the backends in the route |
-| Link fails on timeout | Istio not running, or the gateway name/namespace is wrong: `kubectl get gateway -A` |
+| Link fails with `gateway ... does not exist` | Wrong gateway name or namespace in the provider or `values.yaml`: `kubectl get gateway -A` |
+| Link fails on timeout | Istio not running: `kubectl get pods -n istio-system` |
 | Path answers 404 | `kubectl get httproute -A -l link_id=<link>`: no route means the scope has no HTTPRoute yet |
 | Path answers another service | Another route wins the path: list routes for the host; the collision check only runs on link create/update |

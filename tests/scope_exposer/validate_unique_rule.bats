@@ -218,3 +218,13 @@ EOF
   assert_no_next
 }
 
+@test "a gateway that does not exist fails before applying" {
+  mock_reset kubectl "$GATEWAY_CALL"
+  mock_on kubectl "$GATEWAY_CALL" --rc 1 --stderr 'Error from server (NotFound): gateways.gateway.networking.k8s.io "gateway-public" not found'
+  routes_are
+
+  run_step "$SCRIPT"
+
+  assert_no_next
+  assert_output 'Error: gateway gateways/gateway-public does not exist; check the gateway names in the provider or values.yaml'
+}
