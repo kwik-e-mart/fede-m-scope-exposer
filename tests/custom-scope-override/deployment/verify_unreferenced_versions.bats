@@ -4,16 +4,16 @@ bats_require_minimum_version 1.5.0
 
 load '../../helpers/common'
 
-EXPOSER=k-8-s-public-api-svc-1-public
+EXPOSER=exposer-svc-1-L1
 SERVICES_CALL='get service -n apps -l scope_id=101 -o json'
-INGRESS_CALL='get ingress -n apps -o json'
+ROUTE_CALL='get httproute -n apps -o json'
 
 setup() {
   setup_common
   STEP="$REPO_ROOT/custom-scope-override/deployment/verify_unreferenced_versions"
-  FIXTURES="$REPO_ROOT/tests/fixtures/ingress"
+  FIXTURES="$REPO_ROOT/tests/fixtures/httproute"
   export SCOPE_ID=101 K8S_NAMESPACE=apps
-  export INGRESS_SERVICE_REFS_PATH="$REPO_ROOT/scripts/ingress_service_refs"
+  export ROUTE_SERVICE_REFS_PATH="$REPO_ROOT/scripts/route_service_refs"
   export EXPOSER_REFERENCE_GUARD=enforce
   printf 'kubectl delete deployment -l deployment_id=deleted\n' > "$TEST_TMP/delete_deployment"
   NEXT_STEP="$TEST_TMP/delete_deployment"
@@ -36,32 +36,35 @@ services_are() {
   ]}' --args "$@")"
 }
 
-ingresses_are() {
-  mock_on kubectl "$INGRESS_CALL" --stdout "$(jq -sc '{apiVersion: "v1", kind: "List", items: [.[] | if has("items") then .items[] else . end]}' "$@")"
+routes_are() {
+  mock_on kubectl "$ROUTE_CALL" --stdout "$(jq -sc '{apiVersion: "v1", kind: "List", items: [.[] | if has("items") then .items[] else . end]}' "$@")"
 }
 
 exposer_forwards_to() {
-  local groups
-  groups=$(jq -nc '[$ARGS.positional[] | {serviceName: ., servicePort: 8080, weight: 50}]' --args "$@")
-  jq --argjson groups "$groups" \
-    '.metadata.annotations["alb.ingress.kubernetes.io/actions.bg-deployment-101"] = ({type: "forward", forwardConfig: {targetGroups: $groups}} | tojson)' \
+  local backends
+  backends=$(jq -nc '[$ARGS.positional[] | {group: "", kind: "Service", name: ., port: 8080, weight: 50}]' --args "$@")
+  jq --argjson backends "$backends" '.spec.rules[0].backendRefs = $backends' \
     "$FIXTURES/exposer.json" > "$TEST_TMP/exposer.json"
   echo "$TEST_TMP/exposer.json"
 }
 
 exposer_direct_to() {
-  jq --arg service "$1" '
-    .spec.rules[0].http.paths[0].backend.service = {name: $service, port: {number: 8080}}
-    | del(.metadata.annotations["alb.ingress.kubernetes.io/actions.bg-deployment-101"])' \
+  jq --arg service "$1" '.spec.rules[0].backendRefs = [{name: $service, port: 8080}]' \
     "$FIXTURES/exposer.json" > "$TEST_TMP/exposer.json"
   echo "$TEST_TMP/exposer.json"
 }
 
-foreign_ingress_to() {
-  jq -n --arg service "$1" '{kind: "Ingress", metadata: {name: "manual-ingress", labels: {team: "x"}},
-    spec: {rules: [{http: {paths: [{path: "/manual", backend: {service: {name: $service, port: {number: 8080}}}}]}}]}}' \
+foreign_route_to() {
+  jq -n --arg service "$1" '{kind: "HTTPRoute", metadata: {name: "manual-route", namespace: "apps", labels: {team: "x"}},
+    spec: {rules: [{matches: [{path: {type: "PathPrefix", value: "/manual"}}], backendRefs: [{name: $service, port: 8080}]}]}}' \
     > "$TEST_TMP/foreign.json"
   echo "$TEST_TMP/foreign.json"
+}
+
+other_namespace_route_to() {
+  jq --arg service "$1" '.spec.rules[0].backendRefs = [{name: $service, namespace: "other", port: 8080}]' \
+    "$FIXTURES/exposer.json" > "$TEST_TMP/exposer.json"
+  echo "$TEST_TMP/exposer.json"
 }
 
 run_verify() {
@@ -70,7 +73,7 @@ run_verify() {
 
 FINALIZE_VERSIONS="Versiones: se limpia '500', se conserva '600' (VERSION_TO_KEEP=new)"
 ROLLBACK_VERSIONS="Versiones: se limpia '600', se conserva '500' (VERSION_TO_KEEP=active)"
-CLEAN='✅ Ningún ingress fuera del scope 101 referencia las versiones a borrar'
+CLEAN='✅ Ningún HTTPRoute fuera del scope 101 referencia las versiones a borrar'
 BLOCKED='❌ 1 referencia(s) a versiones que este workflow va a borrar. No se borró ninguna versión; aplicá la corrección indicada y reintentá.'
 WARNED='⚠️ 1 referencia(s) a versiones que este workflow va a borrar. Modo warn: se continúa con el borrado.'
 DELETE_CALL='delete deployment -l deployment_id=deleted'
@@ -94,7 +97,7 @@ kubectl_calls() {
 @test "finalize without external references lets delete deployment run" {
   workflow_is finalize
   services_are 500 600
-  ingresses_are "$FIXTURES/scope-blue-green.json" "$(exposer_forwards_to d-101-600)"
+  routes_are "$FIXTURES/scope-blue-green.json" "$(exposer_forwards_to d-101-600)"
 
   run_verify
 
@@ -105,13 +108,13 @@ Se va a borrar el service d-101-500 (versión 500)
 $CLEAN
 NEXT
 EOF
-  assert_calls "$(kubectl_calls "$SERVICES_CALL" "$INGRESS_CALL" "$DELETE_CALL")"
+  assert_calls "$(kubectl_calls "$SERVICES_CALL" "$ROUTE_CALL" "$DELETE_CALL")"
 }
 
 @test "finalize with the exposer still on bg-deployment-<scope> with the old version fails" {
   workflow_is finalize
   services_are 500 600
-  ingresses_are "$FIXTURES/scope-blue-green.json" "$FIXTURES/exposer.json"
+  routes_are "$FIXTURES/scope-blue-green.json" "$FIXTURES/exposer.json"
 
   run_verify
 
@@ -123,13 +126,13 @@ Se va a borrar el service d-101-500 (versión 500)
 $(reference ❌ 500)
 $BLOCKED
 EOF
-  assert_calls "$(kubectl_calls "$SERVICES_CALL" "$INGRESS_CALL")"
+  assert_calls "$(kubectl_calls "$SERVICES_CALL" "$ROUTE_CALL")"
 }
 
 @test "exposer with a direct backend to the old version fails the same way" {
   workflow_is finalize
   services_are 500 600
-  ingresses_are "$(exposer_direct_to d-101-500)"
+  routes_are "$(exposer_direct_to d-101-500)"
 
   run_verify
 
@@ -145,7 +148,7 @@ EOF
 @test "an orphaned version from an earlier deployment that is still referenced fails" {
   workflow_is finalize
   services_are 450 500 600
-  ingresses_are "$(exposer_forwards_to d-101-450 d-101-600)"
+  routes_are "$(exposer_forwards_to d-101-450 d-101-600)"
 
   run_verify
 
@@ -162,7 +165,7 @@ EOF
 @test "extra port services found by label are protected too" {
   workflow_is finalize
   services_are 500 500-http-9090 600 600-http-9090
-  ingresses_are "$(exposer_forwards_to d-101-500-http-9090)"
+  routes_are "$(exposer_forwards_to d-101-500-http-9090)"
 
   run_verify
 
@@ -179,7 +182,7 @@ EOF
 @test "rollback with the exposer pointing to the new version fails before deleting it" {
   workflow_is rollback
   services_are 500 600
-  ingresses_are "$(exposer_forwards_to d-101-600)"
+  routes_are "$(exposer_forwards_to d-101-600)"
 
   run_verify
 
@@ -190,7 +193,7 @@ Se va a borrar el service d-101-600 (versión 600)
 $(reference ❌ 600)
 $BLOCKED
 EOF
-  assert_calls "$(kubectl_calls "$SERVICES_CALL" "$INGRESS_CALL")"
+  assert_calls "$(kubectl_calls "$SERVICES_CALL" "$ROUTE_CALL")"
 }
 
 @test "KEEP is inverted between finalize and rollback" {
@@ -200,7 +203,7 @@ EOF
       rm -rf "$MOCK_DIR/kubectl"
       mock_on kubectl 'delete *'
       services_are 500 600
-      ingresses_are "$(exposer_forwards_to "d-101-$referenced")"
+      routes_are "$(exposer_forwards_to "d-101-$referenced")"
       workflow_is "$workflow"
 
       run_verify
@@ -238,7 +241,7 @@ EOF
 @test "delete of the active deployment of a linked scope fails and asks for unlink" {
   workflow_is delete 600 600
   services_are 600
-  ingresses_are "$FIXTURES/scope-blue-green.json" "$(exposer_forwards_to d-101-600)"
+  routes_are "$FIXTURES/scope-blue-green.json" "$(exposer_forwards_to d-101-600)"
 
   run_verify
 
@@ -254,7 +257,7 @@ EOF
 @test "delete of a non active deployment checks only what the base workflow deletes" {
   workflow_is delete 700 600
   services_are 600 700
-  ingresses_are "$(exposer_forwards_to d-101-600)"
+  routes_are "$(exposer_forwards_to d-101-600)"
 
   run_verify
 
@@ -267,10 +270,10 @@ NEXT
 EOF
 }
 
-@test "a reference from an ingress outside the exposer asks to fix that ingress" {
+@test "a reference from a route outside the exposer asks to fix that route" {
   workflow_is finalize
   services_are 500 600
-  ingresses_are "$(foreign_ingress_to d-101-500)"
+  routes_are "$(foreign_route_to d-101-500)"
 
   run_verify
 
@@ -278,15 +281,15 @@ EOF
   assert_output <<EOF
 $FINALIZE_VERSIONS
 Se va a borrar el service d-101-500 (versión 500)
-❌ manual-ingress → d-101-500 (path /manual, port 8080, versión 500): corregí ese ingress para que no apunte a la versión
+❌ manual-route → d-101-500 (path /manual, port 8080, versión 500): corregí ese HTTPRoute para que no apunte a la versión
 $BLOCKED
 EOF
 }
 
-@test "the scope's own ingresses are not references" {
+@test "the scope's own routes are not references" {
   workflow_is finalize
   services_are 500 600
-  ingresses_are "$FIXTURES/scope-blue-green.json"
+  routes_are "$FIXTURES/scope-blue-green.json"
 
   run_verify
 
@@ -299,7 +302,7 @@ NEXT
 EOF
 }
 
-@test "nothing to delete skips reading ingresses" {
+@test "nothing to delete skips reading routes" {
   workflow_is finalize
   services_are 600
 
@@ -314,10 +317,10 @@ EOF
   assert_calls "$(kubectl_calls "$SERVICES_CALL" "$DELETE_CALL")"
 }
 
-@test "kubectl get ingress failing fails the step" {
+@test "kubectl get httproute failing fails the step" {
   workflow_is finalize
   services_are 500 600
-  mock_on kubectl "$INGRESS_CALL" --rc 1 --stderr 'Error from server (Forbidden): ingresses.networking.k8s.io is forbidden'
+  mock_on kubectl "$ROUTE_CALL" --rc 1 --stderr 'Error from server (Forbidden): httproutes.gateway.networking.k8s.io is forbidden'
 
   run_verify
 
@@ -326,9 +329,9 @@ EOF
   assert_output <<EOF
 $FINALIZE_VERSIONS
 Se va a borrar el service d-101-500 (versión 500)
-Error from server (Forbidden): ingresses.networking.k8s.io is forbidden
-No se pudieron listar los ingress de apps
-$(unverified 'no se pudieron leer los ingress del namespace')
+Error from server (Forbidden): httproutes.gateway.networking.k8s.io is forbidden
+No se pudieron listar los HTTPRoutes de apps
+$(unverified 'no se pudieron leer los HTTPRoutes del namespace')
 EOF
 }
 
@@ -362,11 +365,11 @@ $(unverified 'no se pudieron leer los services del scope')
 EOF
 }
 
-@test "an ingress with a broken action annotation fails the step" {
+@test "a route the extractor cannot read fails the step" {
   workflow_is finalize
   services_are 500 600
-  jq 'del(.metadata.annotations["alb.ingress.kubernetes.io/actions.bg-deployment-101"])' "$FIXTURES/exposer.json" > "$TEST_TMP/broken.json"
-  ingresses_are "$TEST_TMP/broken.json"
+  jq '.spec.rules = "broken"' "$FIXTURES/exposer.json" > "$TEST_TMP/broken.json"
+  routes_are "$TEST_TMP/broken.json"
 
   run_verify
 
@@ -374,8 +377,8 @@ EOF
   assert_output <<EOF
 $FINALIZE_VERSIONS
 Se va a borrar el service d-101-500 (versión 500)
-ingress $EXPOSER: annotation alb.ingress.kubernetes.io/actions.bg-deployment-101 does not exist
-$(unverified 'no se pudieron leer las referencias de los ingress del namespace')
+the routes to read references from are not an HTTPRoute or an HTTPRoute list
+$(unverified 'no se pudieron leer las referencias de los HTTPRoutes del namespace')
 EOF
 }
 
@@ -383,7 +386,7 @@ EOF
   export EXPOSER_REFERENCE_GUARD=warn
   workflow_is finalize
   services_are 500 600
-  ingresses_are "$FIXTURES/exposer.json"
+  routes_are "$FIXTURES/exposer.json"
 
   run_verify
 
@@ -401,7 +404,7 @@ EOF
   unset EXPOSER_REFERENCE_GUARD
   workflow_is finalize
   services_are 500 600
-  ingresses_are "$FIXTURES/exposer.json"
+  routes_are "$FIXTURES/exposer.json"
 
   run_verify
 
@@ -432,11 +435,11 @@ NEXT
 EOF
 }
 
-@test "warn mode continues when the ingresses cannot be read" {
+@test "warn mode continues when the routes cannot be read" {
   export EXPOSER_REFERENCE_GUARD=warn
   workflow_is finalize
   services_are 500 600
-  mock_on kubectl "$INGRESS_CALL" --rc 1 --stderr 'Forbidden'
+  mock_on kubectl "$ROUTE_CALL" --rc 1 --stderr 'Forbidden'
 
   run_verify
 
@@ -445,18 +448,18 @@ EOF
 $FINALIZE_VERSIONS
 Se va a borrar el service d-101-500 (versión 500)
 Forbidden
-No se pudieron listar los ingress de apps
-$(warned_unverified 'no se pudieron leer los ingress del namespace')
+No se pudieron listar los HTTPRoutes de apps
+$(warned_unverified 'no se pudieron leer los HTTPRoutes del namespace')
 NEXT
 EOF
 }
 
-@test "warn mode continues when an ingress has a broken action annotation" {
+@test "warn mode continues when a route cannot be read" {
   export EXPOSER_REFERENCE_GUARD=warn
   workflow_is finalize
   services_are 500 600
-  jq 'del(.metadata.annotations["alb.ingress.kubernetes.io/actions.bg-deployment-101"])' "$FIXTURES/exposer.json" > "$TEST_TMP/broken.json"
-  ingresses_are "$TEST_TMP/broken.json"
+  jq '.spec.rules = "broken"' "$FIXTURES/exposer.json" > "$TEST_TMP/broken.json"
+  routes_are "$TEST_TMP/broken.json"
 
   run_verify
 
@@ -464,8 +467,8 @@ EOF
   assert_output <<EOF
 $FINALIZE_VERSIONS
 Se va a borrar el service d-101-500 (versión 500)
-ingress $EXPOSER: annotation alb.ingress.kubernetes.io/actions.bg-deployment-101 does not exist
-$(warned_unverified 'no se pudieron leer las referencias de los ingress del namespace')
+the routes to read references from are not an HTTPRoute or an HTTPRoute list
+$(warned_unverified 'no se pudieron leer las referencias de los HTTPRoutes del namespace')
 NEXT
 EOF
 }
@@ -523,7 +526,7 @@ EOF
 }
 
 @test "an extractor that cannot be loaded fails the step" {
-  export INGRESS_SERVICE_REFS_PATH="$TEST_TMP/missing/ingress_service_refs"
+  export ROUTE_SERVICE_REFS_PATH="$TEST_TMP/missing/route_service_refs"
   workflow_is finalize
 
   run_verify
@@ -531,21 +534,21 @@ EOF
   assert_no_next
   [[ "$status" -eq 1 ]] || false
   assert_output <<EOF
-No se encontró el extractor de referencias en '$TEST_TMP/missing/ingress_service_refs' (INGRESS_SERVICE_REFS_PATH)
+No se encontró el extractor de referencias en '$TEST_TMP/missing/route_service_refs' (ROUTE_SERVICE_REFS_PATH)
 $(unverified 'no se pudo cargar el extractor de referencias')
 EOF
 }
 
 @test "warn mode continues when the extractor cannot be loaded" {
   export EXPOSER_REFERENCE_GUARD=warn
-  export INGRESS_SERVICE_REFS_PATH="$TEST_TMP/missing/ingress_service_refs"
+  export ROUTE_SERVICE_REFS_PATH="$TEST_TMP/missing/route_service_refs"
   workflow_is finalize
 
   run_verify
 
   assert_next
   assert_output <<EOF
-No se encontró el extractor de referencias en '$TEST_TMP/missing/ingress_service_refs' (INGRESS_SERVICE_REFS_PATH)
+No se encontró el extractor de referencias en '$TEST_TMP/missing/route_service_refs' (ROUTE_SERVICE_REFS_PATH)
 $(warned_unverified 'no se pudo cargar el extractor de referencias')
 NEXT
 EOF
@@ -554,7 +557,23 @@ EOF
 @test "values.yaml defaults to warn and points to the exposer extractor" {
   local values="$REPO_ROOT/custom-scope-override/values.yaml"
 
-  run yq '.configuration | [.EXPOSER_REFERENCE_GUARD, .INGRESS_SERVICE_REFS_PATH] | join(" ")' "$values"
-  assert_output 'warn $OVERRIDES_PATH/../scripts/ingress_service_refs'
-  [[ -f "$REPO_ROOT/scripts/ingress_service_refs" ]]
+  run yq '.configuration | [.EXPOSER_REFERENCE_GUARD, .ROUTE_SERVICE_REFS_PATH] | join(" ")' "$values"
+  assert_output 'warn $OVERRIDES_PATH/../scripts/route_service_refs'
+  [[ -f "$REPO_ROOT/scripts/route_service_refs" ]]
+}
+
+@test "a backend in another namespace is not a reference to this scope's services" {
+  workflow_is finalize
+  services_are 500 600
+  routes_are "$(other_namespace_route_to d-101-500)"
+
+  run_verify
+
+  assert_next
+  assert_output <<EOF
+$FINALIZE_VERSIONS
+Se va a borrar el service d-101-500 (versión 500)
+$CLEAN
+NEXT
+EOF
 }

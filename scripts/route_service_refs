@@ -1,0 +1,20 @@
+#!/bin/bash
+
+# One line per Service a route sends traffic to: route, path, service, port (TSV).
+ROUTE_SERVICE_REFS_JQ='
+(if has("items") then .items[] else . end) as $route
+| ($route.spec.rules // [])[]
+| ([(.matches // [])[] | .path.value // "/"] | if length == 0 then ["/"] else . end | join(",")) as $path
+| (.backendRefs // [])[]
+| select((.group // "") == "" and (.kind // "Service") == "Service")
+| select((.namespace // $route.metadata.namespace) == $route.metadata.namespace)
+| [$route.metadata.name, $path, .name, (.port // "-" | tostring)]
+| @tsv
+'
+
+route_service_refs() {
+  if ! jq -r "$ROUTE_SERVICE_REFS_JQ" 2>/dev/null; then
+    echo "the routes to read references from are not an HTTPRoute or an HTTPRoute list" >&2
+    return 1
+  fi
+}

@@ -1,0 +1,36 @@
+#!/bin/bash
+
+# Prints the scope's main HTTPRoute from a list on stdin, or nothing if the scope has none.
+scope_main_route() {
+  local scope_id="$1" routes count main
+  if ! routes=$(jq -ce '.items // [] | arrays | map(select(.metadata.labels["nullplatform.io/stable-service"] != "true"))' 2>/dev/null) || ! count=$(jq 'length' <<<"$routes"); then
+    echo "Error: invalid HTTPRoute list for scope $scope_id" >&2
+    return 1
+  fi
+  if [[ "$count" == "0" ]]; then
+    return 0
+  fi
+  # The scope names it <slug>-<scope_id> or k-8-s-<slug>-<scope_id>-<visibility>.
+  main=$(jq -c --arg scope "$scope_id" 'map(select(.metadata.name | test("-\($scope)(-(internet-facing|internal))?$")))[0] // empty' <<<"$routes") || return 1
+  if [[ -z "$main" ]]; then
+    if [[ "$count" != "1" ]]; then
+      echo "Error: scope $scope_id has $count HTTPRoutes and none is named <scope>-$scope_id: $(jq -r 'map(.metadata.namespace + "/" + .metadata.name) | join(", ")' <<<"$routes")" >&2
+      return 1
+    fi
+    main=$(jq -c '.[0]' <<<"$routes") || return 1
+  fi
+  echo "$main"
+}
+
+# Prints the link's HTTPRoutes (any namespace) as a JSON array.
+link_routes() {
+  local link_id="$1" routes
+  if ! routes=$(kubectl get httproute -A -l "link_id=$link_id" -o json); then
+    echo "Error: could not list the HTTPRoutes of link $link_id" >&2
+    return 1
+  fi
+  if ! jq -ce '.items | arrays | map({namespace: .metadata.namespace, name: .metadata.name})' <<<"$routes" 2>/dev/null; then
+    echo "Error: invalid HTTPRoute list for link $link_id" >&2
+    return 1
+  fi
+}

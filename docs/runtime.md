@@ -32,8 +32,9 @@ Scripts use top-level `return`, update shared variables such as `CONTEXT` and
 preserves the necessary shell state between steps. Treat this as a compatibility
 requirement: the external runner's exact sourcing, merge, and output propagation
 semantics must be checked when changing its version. Running individual hook
-files with `bash` is not an equivalent integration test. The exposer's
-[Lease](scope-exposer.md#lease) is released by a `trap … EXIT` in that shell.
+files with `bash` is not an equivalent integration test. Do not rely on `set -e`
+in a sourced step: inside `source step && …` bash ignores it, so steps exit
+explicitly on each critical failure.
 
 The [exposer entrypoint](../entrypoint/entrypoint) accepts
 `--service-path=...` and optional `--overrides-path=...` (default:
@@ -65,9 +66,8 @@ runner in the intended environment before changing execution behavior.
 ## Registering the exposer
 
 [`configure`](../configure) creates the service specification (`service-exposer`),
-link specification (`publish`), custom actions (`read`, `restore-ingress`,
-`rebuild-ingress` and `refresh`), and an agent notification channel. To add an action to an existing
-specification, see [restore-ingress](scope-exposer.md#restore-ingress). This changes nullplatform resources immediately.
+link specification (`publish`), custom actions (`read` and `refresh`), and an
+agent notification channel. This changes nullplatform resources immediately.
 
 Use an environment with authenticated `np`, `jq`, and `gomplate`, and choose:
 

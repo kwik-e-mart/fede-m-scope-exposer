@@ -13,11 +13,9 @@ tests/run --filter 'updating'  # extra arguments go to bats
 | Path | Purpose |
 |------|---------|
 | `tests/helpers/common.bash` | Shared helpers. Load with `load '../helpers/common'` (adjust the depth). |
-| `tests/helpers/alb.bash` | ALB mocks for `verify_ingress_reconciliation`: `alb_setup`, `https_rules <domain> '<specs>'` (also tags its target groups as this ingress's), `alb_calls`, `alb_tags_call <names>`. |
-| `tests/helpers/lease.bash` | Lease fixtures and a fake clock: `lease_setup [epoch]` puts `date -u +%s` and `sleep` (which advances the clock and records `sleep N`) first in `PATH`; `lease_is <holder> <renewed-epoch> <transitions> [resourceVersion]`, `lease_missing`, `lease_time`. |
 | `tests/helpers/workflows.bash` | Resolves a deployment workflow as the engine does: base fixture, its `include`s, then the override. |
 | `tests/fixtures/scopes/<ref>/` | Base deployment workflows of `nullplatform/scopes` at each version Spin runs. |
-| `tests/fixtures/ingress/` | Ingresses rendered from the scopes v1.17.0 templates and the exposer's `empty.yaml.tpl`. |
+| `tests/fixtures/httproute/` | A scope's blue-green HTTPRoute and an exposer link route. |
 | `tests/mocks/` | One generic mock; `np`, `kubectl`, `aws` and `sleep` point to it. |
 | `tests/<area>/*.bats` | Tests, mirroring the path of the script under test. |
 

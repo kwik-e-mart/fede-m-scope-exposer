@@ -141,7 +141,7 @@ wait_action() {
     echo "Refresh $action_id del link $link_id en estado $status a los ${waited}s"
     case "$status" in
       success)
-        echo "✅ Ingress público sincronizado para el link $link_id"
+        echo "✅ Ruta pública sincronizada para el link $link_id"
         return 0
         ;;
       pending|pending_create|in_progress) ;;
@@ -204,7 +204,7 @@ sync_exposer_link() {
 }
 
 EXPOSER_LINK_WAIT_SECONDS=${EXPOSER_LINK_WAIT_SECONDS-360}
-EXPOSER_ACTION_WAIT_SECONDS=${EXPOSER_ACTION_WAIT_SECONDS-1050}
+EXPOSER_ACTION_WAIT_SECONDS=${EXPOSER_ACTION_WAIT_SECONDS-420}
 for wait_var in EXPOSER_LINK_WAIT_SECONDS EXPOSER_ACTION_WAIT_SECONDS; do
   if [[ ! "${!wait_var}" =~ ^[0-9]+$ ]]; then
     echo "❌ $wait_var debe ser un número entero de segundos, se recibió '${!wait_var}'"
@@ -223,11 +223,11 @@ if ! EXPOSER_LINKS=$(list_exposer_links "$SCOPE_NRN"); then
 fi
 
 if [[ "$(jq 'length' <<<"$EXPOSER_LINKS")" -eq 0 ]]; then
-  echo "El scope no es público, no hay ingress público que sincronizar"
+  echo "El scope no es público, no hay ruta pública que sincronizar"
   return 0
 fi
 
-echo "El scope es público, sincronizando el ingress público"
+echo "El scope es público, sincronizando la ruta pública"
 
 for link_id in $(jq -r '.[].id' <<<"$EXPOSER_LINKS"); do
   link_status=$(jq -r --arg id "$link_id" '.[] | select((.id | tostring) == $id) | .status' <<<"$EXPOSER_LINKS")

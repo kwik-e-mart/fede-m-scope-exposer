@@ -35,7 +35,7 @@ steps such as `delete_cluster_objects` are not anchors.
 | `initial`, `blue_green` | `after: apply` | Publishes the new routing. |
 | `switch_traffic` | `after: apply traffic` | Copies each traffic step to the exposer. |
 | `finalize`, `rollback` | `before: delete deployment` | The exposer must stop pointing to a version before it is deleted; a failed sync stops the workflow with both versions alive. |
-| `delete` | `after: delete deployment` | `delete deployment` also deletes the scope's ingress, so the refresh finds no backend and publishes `response-404`. Synced before, it copied the backend being deleted. Sets `EXPOSER_SYNC_AFTER_DELETE: "true"`. |
+| `delete` | `after: delete deployment` | `delete deployment` also deletes the scope's HTTPRoute, so the refresh finds no backend and deletes the link's route (the path answers 404). Synced before, it copied the backend being deleted. Sets `EXPOSER_SYNC_AFTER_DELETE: "true"`. |
 | `finalize`, `rollback`, `delete` | `verify_unreferenced_versions`: `before: delete deployment` | Runs right before the delete ([Reference guard](#reference-guard)); in finalize and rollback, after the sync. |
 
 Known broken anchor, left as it is because fixing it changes the generated
@@ -182,7 +182,7 @@ hook; the script does not roll back the deployment, that belongs to its caller.
 | Value (`values.yaml`) | Default | Notes |
 |-----------------------|---------|-------|
 | `EXPOSER_LINK_WAIT_SECONDS` | `360` | Per wait on a busy or deleting link. |
-| `EXPOSER_ACTION_WAIT_SECONDS` | `1050` | Per refresh action; covers the exposer's [Lease](scope-exposer.md#lease) wait (600 s) plus the longest hold (about 430 s). |
+| `EXPOSER_ACTION_WAIT_SECONDS` | `420` | Per refresh action; covers the exposer's `HTTPROUTE_WAIT_SECONDS` (120 s) plus queueing. |
 
 Both must be whole numbers; anything else fails the hook.
 
@@ -205,7 +205,7 @@ logged on the line before it.
 | Any failure in `delete` | Instead of the last two sentences: `El deployment ya se borró y el exposer puede seguir apuntando a esa versión. Cuando el link esté active, ejecutá su refresh.` |
 
 In switch traffic, finalize and rollback the sync runs before any deletion (see
-[Anchors](#anchors)), so a failure leaves both versions and the exposer ingress untouched:
+[Anchors](#anchors)), so a failure leaves both versions and the link's route untouched:
 
 | Phase | Effect of a stuck link |
 | --- | --- |
@@ -218,7 +218,7 @@ In switch traffic, finalize and rollback the sync runs before any deletion (see
 2. `updating` (or `pending`, `creating`) with an action in progress: wait. The
    exposer runs one action at a time, so a slow action holds the link.
 3. `updating` with no action in progress (for example, the exposer agent restarted):
-   check the exposer ingress, then set the link back with
+   check the link's route (`kubectl get httproute -A -l link_id=<link-id>`), then set the link back with
    `np link patch --id <link-id> --body '{"status":"active"}'`.
 4. `failed` or `cancelled`: fix the exposer first; the sync never waits on them.
 5. With the link `active`, retry the failed step or roll back. A rollback runs the
@@ -234,8 +234,8 @@ See [registration](runtime.md#registering-the-exposer).
 
 [`verify_unreferenced_versions`](../custom-scope-override/deployment/verify_unreferenced_versions)
 runs right before `delete deployment` in finalize, rollback and delete. It fails
-when an ingress of the namespace, other than the scope's own (`scope_id` label),
-references a service that the workflow is about to delete. That covers what the
+when an HTTPRoute of the namespace, other than the scope's own (`scope_id` label),
+sends traffic to a service that the workflow is about to delete. That covers what the
 sync cannot: a sync that did not run, an exposer edited by hand, or a link in a
 new state.
 
@@ -249,18 +249,18 @@ included) other than `KEEP`.
 | `rollback` | `active` | `DEPLOYMENT_ID` | `scope.current_active_deployment` | `refresh` |
 | `delete` | `active` | `DEPLOYMENT_ID` | `scope.current_active_deployment` | `unlink` |
 
-References come from the [shared extractor](scope-exposer.md#ingress-reference-extractor),
-so blue/green `actions.*` annotations count, not only direct backends.
+References are the `backendRefs` of each route (kind `Service`, same namespace),
+read by [`route_service_refs`](../scripts/route_service_refs). Exposer link routes
+carry `exposer_scope_id`, not `scope_id`, so they always count.
 
 | Value (`values.yaml`) | Default | Notes |
 | --- | --- | --- |
 | `EXPOSER_REFERENCE_GUARD` | `warn` | `warn` logs each reference or verification error and lets the delete run; `enforce` fails the step. Anything else always fails. |
-| `INGRESS_SERVICE_REFS_PATH` | `$OVERRIDES_PATH/../scripts/ingress_service_refs` | Extractor file. Change it where the exposer is not next to this bundle. |
+| `ROUTE_SERVICE_REFS_PATH` | `$OVERRIDES_PATH/../scripts/route_service_refs` | Extractor file. Change it where the exposer is not next to this bundle. |
 
 Verification errors: invalid step configuration, the extractor file cannot be
-loaded, `kubectl get service` or `kubectl get ingress` fails (for example,
-missing RBAC to list them), or an ingress references an action annotation that
-is missing, invalid or of an unknown type. The step never reads an error as "no
+loaded, `kubectl get service` or `kubectl get httproute` fails (for example,
+missing RBAC to list them), or a route cannot be read. The step never reads an error as "no
 references":
 
 | Mode | On a verification error |
@@ -282,14 +282,14 @@ Each reference is one line, and the step ends with a summary (in `warn`, both
 start with ⚠️ and the summary ends `Modo warn: se continúa con el borrado.`):
 
 ```text
-❌ k-8-s-public-api-svc-1-public → d-101-500 (path /disputes, port 8080, versión 500): ejecutá refresh del link del exposer svc-1
+❌ exposer-svc-1-L1 → d-101-500 (path /disputes, port 8080, versión 500): ejecutá refresh del link del exposer svc-1
 ❌ 1 referencia(s) a versiones que este workflow va a borrar. No se borró ninguna versión; aplicá la corrección indicada y reintentá.
 ```
 
-| Referencing ingress | Workflow | Fix, then retry the workflow |
+| Referencing route | Workflow | Fix, then retry the workflow |
 | --- | --- | --- |
 | Exposer (`service_id` label) | `finalize`, `rollback` | Run the link's `refresh` (or fix the link; see the [runbook](#stuck-link-runbook)). The retry syncs again first. |
-| Exposer | `delete` | Unlink the scope from the exposer: the scope is going away, so a refresh would keep the reference. In delete the guard runs before the sync, so a still-linked scope always reports its exposer; in `warn` the delete continues and the sync after it leaves the path on `response-404`. |
-| Any other ingress | Any | Edit that ingress so it no longer points to the version. |
+| Exposer | `delete` | Unlink the scope from the exposer: the scope is going away, so a refresh would keep the reference. In delete the guard runs before the sync, so a still-linked scope always reports its exposer; in `warn` the delete continues and the sync after it removes the link's route (404). |
+| Any other HTTPRoute | Any | Edit that route so it no longer points to the version. |
 
 A failed step deletes nothing; versions are not retained or relabeled.

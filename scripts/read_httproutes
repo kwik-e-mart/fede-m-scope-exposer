@@ -1,0 +1,7 @@
+#!/bin/bash
+
+set -euo pipefail
+
+SERVICE_ID=$(echo "$CONTEXT" | jq -r .service.id)
+
+kubectl get httproute -A -l "service_id=$SERVICE_ID" -o yaml

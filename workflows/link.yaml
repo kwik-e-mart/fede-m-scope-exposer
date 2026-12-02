@@ -5,7 +5,11 @@ steps:
     output:
       - name: K8S_NAMESPACE
         type: environment
-      - name: ALB_NAME
+      - name: VISIBILITY
+        type: environment
+      - name: GATEWAY_NAME
+        type: environment
+      - name: GATEWAY_NAMESPACE
         type: environment
   - name: "build context"
     type: script
@@ -14,6 +18,8 @@ steps:
       - name: SERVICE_ID
         type: environment
       - name: SERVICE_NAME
+        type: environment
+      - name: SERVICE_DOMAIN
         type: environment
       - name: ACTION_ID
         type: environment
@@ -27,62 +33,36 @@ steps:
         type: environment
       - name: SCOPE_SLUG
         type: environment
+      - name: ROUTE_NAME
+        type: environment
       - name: RULE_PATH
         type: environment
       - name: RULE_PATHS
         type: environment
       - name: PREVIOUS_RULE_PATHS
         type: environment
-      - name: IS_SERVICE_CREATION
-        type: environment
-  - name: "lease"
+  - name: "build_httproute"
     type: script
-    file: "$SERVICE_PATH/scripts/lease"
-    configuration:
-      LEASE_ACTION: acquire
+    file: "$SERVICE_PATH/scripts/build_httproute"
+    output:
+      - name: ROUTE_ACTION
+        type: environment
+      - name: ROUTE_FILE
+        type: environment
+      - name: ROUTE_NAMESPACE
+        type: environment
   - name: "validate_unique_rule"
     type: script
     file: "$SERVICE_PATH/scripts/validate_unique_rule"
-  - name: "build_rule"
-    type: script
-    file : "$SERVICE_PATH/scripts/build_rule"
-    output:
-      - name: SCOPE_RULE
-        type: environment
-  - name: "build_ingress"
-    type: script
-    file: "$SERVICE_PATH/scripts/build_ingress_with_rule"
-    output:
-      - name: INGRESS_FILE
-        type: file
-        file: "$OUTPUT_DIR/ingress-$SERVICE_ID-$SCOPE_ID-public.yaml"
-  - name: "validate_references"
-    type: script
-    file: "$SERVICE_PATH/scripts/validate_references"
   - name: apply
     type: script
-    file: "$SERVICE_PATH/scripts/apply"
-    configuration:
-      ACTION: apply
-      DRY_RUN: false
-    pre:
-      name: lease_check
-      type: script
-      file: "$SERVICE_PATH/scripts/lease"
-      configuration:
-        LEASE_ACTION: assert
+    file: "$SERVICE_PATH/scripts/apply_httproute"
     post:
-      name: wait ingress_reconciliation
+      name: wait httproute accepted
       type: script
-      file: "$SERVICE_PATH/scripts/verify_or_reapply"
+      file: "$SERVICE_PATH/scripts/verify_httproute"
   - name: "add_rule_to_service"
     type: script
     file: "$SERVICE_PATH/scripts/update_service"
     configuration:
       ACTION: sync
-  - name: "last_successfully_applied"
-    type: script
-    file: "$SERVICE_PATH/scripts/last_successfully_applied"
-    configuration:
-      LAST_SUCCESSFULLY_APPLIED_ACTION: save
-      LAST_SUCCESSFULLY_APPLIED_SCOPE: link

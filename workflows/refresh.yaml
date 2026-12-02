@@ -5,8 +5,3 @@ steps:
     action: skip
   - name: "add_rule_to_service"
     action: skip
-  - name: "last_successfully_applied"
-    configuration:
-      LAST_SUCCESSFULLY_APPLIED_ACTION: save
-      LAST_SUCCESSFULLY_APPLIED_SCOPE: link
-      LAST_SUCCESSFULLY_APPLIED_REQUIRED: "false"

@@ -31,15 +31,6 @@ elif [[ "$ACTION" == "remove" ]]; then
       entity_nrn: $nrn
     }
   ')
-elif [[ "$ACTION" == "rebuild" ]]; then
-  echo "Realigning the service rules with the published paths: $REBUILT_RULES"
-  UPDATED_ATTRIBUTES=$(echo "$SERVICE" | jq --argjson rules "$REBUILT_RULES" --arg nrn "$ENTITY_NRN" '
-    .attributes.rules = $rules |
-    {
-      attributes: .attributes,
-      entity_nrn: $nrn
-    }
-  ')
 else
   echo "Error: unknown ACTION '$ACTION'"
   exit 1

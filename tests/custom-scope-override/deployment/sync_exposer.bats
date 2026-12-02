@@ -9,7 +9,7 @@ NRN='organization=1:account=2:namespace=3:application=4:scope=5'
 NOT_FOUND='{"error": "request failed with status 404: {\"code\":\"not_found\",\"message\":\"Link not found\"}"}'
 NOT_ACTIVE='{"error": "request failed with status 400: {\"code\":\"bad_request\",\"message\":\"Only active links can execute custom actions\"}"}'
 HEADER="LINK SPECIFICATION ID: $SPEC, SCOPE_NRN: $NRN"
-PUBLIC='El scope es público, sincronizando el ingress público'
+PUBLIC='El scope es público, sincronizando la ruta pública'
 LIST_CALL="np link list --nrn $NRN --limit 200 --format json"
 SPECS_CALL="np link specification action specification list --linkSpecificationId $SPEC --format json"
 
@@ -85,7 +85,7 @@ refreshed() {
   cat <<EOF
 Refresh action-$1 creado para el link $1
 Refresh action-$1 del link $1 en estado success a los 0s
-✅ Ingress público sincronizado para el link $1
+✅ Ruta pública sincronizada para el link $1
 EOF
 }
 
@@ -97,7 +97,7 @@ EOF
   assert_next
   assert_output <<EOF
 $HEADER
-El scope no es público, no hay ingress público que sincronizar
+El scope no es público, no hay ruta pública que sincronizar
 NEXT
 EOF
   assert_calls "$LIST_CALL"
@@ -117,7 +117,7 @@ Link L1 del exposer en estado active
 Refresh action-L1 creado para el link L1
 Refresh action-L1 del link L1 en estado in_progress a los 0s
 Refresh action-L1 del link L1 en estado success a los 5s
-✅ Ingress público sincronizado para el link L1
+✅ Ruta pública sincronizada para el link L1
 NEXT
 EOF
   assert_calls <<EOF
@@ -764,7 +764,7 @@ EOF
 @test "values.yaml defines the wait limits" {
   local values="$REPO_ROOT/custom-scope-override/values.yaml"
   [[ "$(yq '.configuration.EXPOSER_LINK_WAIT_SECONDS' "$values")" == 360 ]] || false
-  [[ "$(yq '.configuration.EXPOSER_ACTION_WAIT_SECONDS' "$values")" == 1050 ]]
+  [[ "$(yq '.configuration.EXPOSER_ACTION_WAIT_SECONDS' "$values")" == 420 ]]
 }
 
 @test "does not filter by status nor iterate with a pipe into while" {

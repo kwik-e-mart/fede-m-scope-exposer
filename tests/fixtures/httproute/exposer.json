@@ -1,0 +1,28 @@
+{
+  "apiVersion": "gateway.networking.k8s.io/v1",
+  "kind": "HTTPRoute",
+  "metadata": {
+    "name": "exposer-svc-1-L1",
+    "namespace": "apps",
+    "labels": {
+      "nullplatform": "true",
+      "service": "public-api",
+      "service_id": "svc-1",
+      "link_id": "L1",
+      "exposer_scope_id": "101"
+    }
+  },
+  "spec": {
+    "parentRefs": [{"group": "gateway.networking.k8s.io", "kind": "Gateway", "name": "gateway-public", "namespace": "gateways"}],
+    "hostnames": ["api.example.com"],
+    "rules": [
+      {
+        "matches": [{"path": {"type": "PathPrefix", "value": "/disputes"}}],
+        "backendRefs": [
+          {"group": "", "kind": "Service", "name": "d-101-500", "port": 8080, "weight": 80},
+          {"group": "", "kind": "Service", "name": "d-101-600", "port": 8080, "weight": 20}
+        ]
+      }
+    ]
+  }
+}
