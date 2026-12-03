@@ -1,7 +1,8 @@
 name: publish-images
 
-# Pushes both worker images on each tag (or by hand): always to the implementations ECR,
-# and to GHCR when vars.GHCR_REGISTRY is set (e.g. ghcr.io/<org>).
+# Pushes the worker images on each tag (or by hand): always to the implementations ECR,
+# and to GHCR when vars.GHCR_REGISTRY is set (e.g. ghcr.io/<org>). With vars.NP_ARTIFACT_NRN
+# set, each image is also registered as an oci_image artifact in nullplatform.
 on:
   push:
     tags: ['v*']
@@ -36,7 +37,8 @@ jobs:
         uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783 # v2.2.0
       - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
-      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+      - id: build
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           file: ${{ matrix.dockerfile }}
@@ -48,6 +50,24 @@ jobs:
           tags: |
             ${{ steps.ecr.outputs.registry }}/spin/${{ matrix.name }}:${{ github.ref_name }}
             ${{ steps.ecr.outputs.registry }}/spin/${{ matrix.name }}:${{ github.sha }}
+      - name: Register the image artifact in nullplatform
+        if: vars.NP_ARTIFACT_NRN != ''
+        env:
+          NULLPLATFORM_API_KEY: ${{ secrets.ARTIFACT_NP_API_KEY }}
+          NP_ARTIFACT_NRN: ${{ vars.NP_ARTIFACT_NRN }}
+          VISIBLE_TO: ${{ vars.NP_ARTIFACT_VISIBLE_TO || vars.NP_ARTIFACT_NRN }}
+          IMAGE: ${{ steps.ecr.outputs.registry }}/spin/${{ matrix.name }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          curl -s https://cli.nullplatform.com/install.sh | VERSION=2.10.0 sh
+          np artifact create --type oci_image \
+            --nrn "$NP_ARTIFACT_NRN" \
+            --registry "${IMAGE%%/*}" \
+            --repository "${IMAGE#*/}" \
+            --digest "$DIGEST" \
+            --tag "$TAG" \
+            --visible-to "$VISIBLE_TO"
 
   ghcr:
     if: vars.GHCR_REGISTRY != ''
@@ -73,7 +93,8 @@ jobs:
           password: ${{ secrets.GHCR_TOKEN || secrets.GITHUB_TOKEN }}
       - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
-      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+      - id: build
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           file: ${{ matrix.dockerfile }}
@@ -85,3 +106,21 @@ jobs:
           tags: |
             ${{ vars.GHCR_REGISTRY }}/${{ matrix.name }}:${{ github.ref_name }}
             ${{ vars.GHCR_REGISTRY }}/${{ matrix.name }}:${{ github.sha }}
+      - name: Register the image artifact in nullplatform
+        if: vars.NP_ARTIFACT_NRN != ''
+        env:
+          NULLPLATFORM_API_KEY: ${{ secrets.ARTIFACT_NP_API_KEY }}
+          NP_ARTIFACT_NRN: ${{ vars.NP_ARTIFACT_NRN }}
+          VISIBLE_TO: ${{ vars.NP_ARTIFACT_VISIBLE_TO || vars.NP_ARTIFACT_NRN }}
+          IMAGE: ${{ vars.GHCR_REGISTRY }}/${{ matrix.name }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          curl -s https://cli.nullplatform.com/install.sh | VERSION=2.10.0 sh
+          np artifact create --type oci_image \
+            --nrn "$NP_ARTIFACT_NRN" \
+            --registry "${IMAGE%%/*}" \
+            --repository "${IMAGE#*/}" \
+            --digest "$DIGEST" \
+            --tag "$TAG" \
+            --visible-to "$VISIBLE_TO"
