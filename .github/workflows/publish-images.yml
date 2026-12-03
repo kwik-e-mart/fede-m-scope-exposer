@@ -53,9 +53,11 @@ jobs:
       - name: Install np CLI
         if: vars.NP_ARTIFACT_NRN != ''
         run: |
-          curl -fsSL -o /usr/local/bin/np https://cli.nullplatform.com/2.10.0/np-Linux-amd
-          echo "ef24f25281134edf2eae5b3eb0011085b40cdaaa2355eb6f6cb326712985b99f  /usr/local/bin/np" | sha256sum -c -
-          chmod +x /usr/local/bin/np
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSL -o "$RUNNER_TEMP/bin/np" https://cli.nullplatform.com/2.10.0/np-Linux-amd
+          echo "ef24f25281134edf2eae5b3eb0011085b40cdaaa2355eb6f6cb326712985b99f  $RUNNER_TEMP/bin/np" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/bin/np"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - name: Register the image artifact in nullplatform
         if: vars.NP_ARTIFACT_NRN != ''
         env:
@@ -114,9 +116,11 @@ jobs:
       - name: Install np CLI
         if: vars.NP_ARTIFACT_NRN != ''
         run: |
-          curl -fsSL -o /usr/local/bin/np https://cli.nullplatform.com/2.10.0/np-Linux-amd
-          echo "ef24f25281134edf2eae5b3eb0011085b40cdaaa2355eb6f6cb326712985b99f  /usr/local/bin/np" | sha256sum -c -
-          chmod +x /usr/local/bin/np
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSL -o "$RUNNER_TEMP/bin/np" https://cli.nullplatform.com/2.10.0/np-Linux-amd
+          echo "ef24f25281134edf2eae5b3eb0011085b40cdaaa2355eb6f6cb326712985b99f  $RUNNER_TEMP/bin/np" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/bin/np"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - name: Register the image artifact in nullplatform
         if: vars.NP_ARTIFACT_NRN != ''
         env:
