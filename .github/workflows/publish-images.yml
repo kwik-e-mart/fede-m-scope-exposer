@@ -50,6 +50,14 @@ jobs:
           tags: |
             ${{ steps.ecr.outputs.registry }}/spin/${{ matrix.name }}:${{ github.ref_name }}
             ${{ steps.ecr.outputs.registry }}/spin/${{ matrix.name }}:${{ github.sha }}
+      - name: Install np CLI
+        if: vars.NP_ARTIFACT_NRN != ''
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSL -o "$RUNNER_TEMP/bin/np" https://cli.nullplatform.com/2.10.0/np-Linux-amd
+          echo "ef24f25281134edf2eae5b3eb0011085b40cdaaa2355eb6f6cb326712985b99f  $RUNNER_TEMP/bin/np" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/bin/np"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - name: Register the image artifact in nullplatform
         if: vars.NP_ARTIFACT_NRN != ''
         env:
@@ -60,7 +68,6 @@ jobs:
           DIGEST: ${{ steps.build.outputs.digest }}
           TAG: ${{ github.ref_name }}
         run: |
-          curl -s https://cli.nullplatform.com/install.sh | VERSION=2.10.0 sh
           np artifact create --type oci_image \
             --nrn "$NP_ARTIFACT_NRN" \
             --registry "${IMAGE%%/*}" \
@@ -106,6 +113,14 @@ jobs:
           tags: |
             ${{ vars.GHCR_REGISTRY }}/${{ matrix.name }}:${{ github.ref_name }}
             ${{ vars.GHCR_REGISTRY }}/${{ matrix.name }}:${{ github.sha }}
+      - name: Install np CLI
+        if: vars.NP_ARTIFACT_NRN != ''
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSL -o "$RUNNER_TEMP/bin/np" https://cli.nullplatform.com/2.10.0/np-Linux-amd
+          echo "ef24f25281134edf2eae5b3eb0011085b40cdaaa2355eb6f6cb326712985b99f  $RUNNER_TEMP/bin/np" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/bin/np"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - name: Register the image artifact in nullplatform
         if: vars.NP_ARTIFACT_NRN != ''
         env:
@@ -116,7 +131,6 @@ jobs:
           DIGEST: ${{ steps.build.outputs.digest }}
           TAG: ${{ github.ref_name }}
         run: |
-          curl -s https://cli.nullplatform.com/install.sh | VERSION=2.10.0 sh
           np artifact create --type oci_image \
             --nrn "$NP_ARTIFACT_NRN" \
             --registry "${IMAGE%%/*}" \
