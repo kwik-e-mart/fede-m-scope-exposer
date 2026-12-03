@@ -8,7 +8,7 @@ cd "$(dirname "$0")/.."
 
 aws ecr get-login-password --region us-east-1 | docker login --username AWS --password-stdin "$REGISTRY"
 
-for pair in scope-exposer:exposer containers-override:containers-override; do
+for pair in scope-exposer:exposer containers-override:containers-override scheduled-task-override:scheduled-task-override; do
   docker buildx build --platform linux/amd64,linux/arm64 --push \
     -f "docker/${pair#*:}.Dockerfile" -t "$REGISTRY/spin/${pair%%:*}:$TAG" .
 done
