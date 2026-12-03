@@ -2,7 +2,6 @@
 
 APPLICATION_SLUG=$(echo "$CONTEXT" | jq -r .application.slug)
 SCOPE_ENVIRONMENT=$(echo "$CONTEXT" | jq -r .scope.dimensions.environment)
-
 MAPPING_FILE="$OVERRIDES_PATH/deployment/node-affinity/mapping.csv"
 
 GROUP_NAME=$(awk -F',' -v application_name="$APPLICATION_SLUG" -v environment="$SCOPE_ENVIRONMENT" '

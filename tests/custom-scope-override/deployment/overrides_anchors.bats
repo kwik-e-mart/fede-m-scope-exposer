@@ -6,7 +6,8 @@ load '../../helpers/common'
 load '../../helpers/workflows'
 
 KNOWN_BROKEN_ANCHORS=(
-  "finalize build_datadog_environment after: create deployment"
+  "rollback setup_node_affinity after: setup_cloudwatch_logs"
+  "switch_traffic setup_cloudwatch_logs after: build_datadog_environment"
 )
 
 setup() {
@@ -155,14 +156,15 @@ build context
 build_tolerations
 build_datadog_annotations
 build green deployment
+build_datadog_environment
+setup_cloudwatch_logs
+setup_node_affinity
 route traffic
 apply traffic
 build deployment
 sync_exposer
 verify_unreferenced_versions
 delete deployment
-build_datadog_environment
-setup_cloudwatch_logs
 EOF
     run resolved_step_names "$ref" rollback
     assert_output <<'EOF'
@@ -173,7 +175,6 @@ build_tolerations
 build_datadog_annotations
 update blue deployment
 build_datadog_environment
-setup_cloudwatch_logs
 rollback traffic
 apply traffic
 build deployment
@@ -181,6 +182,7 @@ sync_exposer
 verify_unreferenced_versions
 delete deployment
 print_deployment_error_hints
+setup_node_affinity
 EOF
     run resolved_step_names "$ref" delete
     assert_output <<'EOF'

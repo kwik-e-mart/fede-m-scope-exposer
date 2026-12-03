@@ -48,6 +48,25 @@
       ],
       "additionalProperties": false,
       "properties": {
+        "trace": {
+          "description": "Trace declaration for this step. `false` keeps it out of the trace. In base workflows with `trace.default: false`, an added step without a trace block is not traced.",
+          "oneOf": [
+            { "const": false },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "key": { "type": "string", "description": "Wire key of the step (defaults to the step name)" },
+                "title": { "type": "string", "description": "What a human calls this step" },
+                "description": { "type": "string" },
+                "group": { "type": "string", "description": "One of the base workflow's trace.groups keys" },
+                "optional": { "type": "boolean" },
+                "sla_ms": { "type": "integer", "minimum": 0 },
+                "flavors": { "type": "array", "items": { "type": "string" } }
+              }
+            }
+          ]
+        },
         "name": {
           "type": "string"
         },

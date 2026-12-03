@@ -1,0 +1,14 @@
+#!/bin/bash
+# Adds Spin's required AWS tags from the app metadata and scope dimensions; the scope's own tags win on conflict.
+# owner follows the owner tag on other AWS resources and pods (tags.squad_name, written by sync-squad-metadata),
+# so Cloudability groups Lambdas with the rest of the app's cost.
+
+RESOURCE_TAGS_JSON=$(echo "$CONTEXT" | jq -c --argjson base "${RESOURCE_TAGS_JSON:-"{}"}" '
+  (.application.metadata.scaffolding.project_details // {}) as $pd
+  | {business_unit: $pd.business_unit, owner: (.application.tags.owner // .application.tags.squad_name // "None"), env: (.scope.dimensions.environment // "" | ascii_downcase)}
+  | with_entries(select(.value != null and .value != ""))
+  | map_values(gsub("[^\\p{L}\\p{Z}\\p{N}_.:/=+@-]"; "_") | .[:256])
+  + $base')
+
+echo "Resource tags: $RESOURCE_TAGS_JSON"
+export RESOURCE_TAGS_JSON

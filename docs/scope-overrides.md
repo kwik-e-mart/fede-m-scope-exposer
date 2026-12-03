@@ -112,8 +112,9 @@ already modified file can append duplicate containers or env entries.
 ARM64 tolerations and a node selector to deployment, CronJob, and Job modifiers
 only when `.asset.platform` is `arm_64`.
 
-The [node affinity hook](../custom-scope-override/deployment/node-affinity/build_node_affinity)
-is not attached to any workflow in this repository. It uses the first exact application/environment match from
+The [node affinity hook](../custom-scope-override/deployment/node-affinity/build_node_affinity.sh)
+runs as `setup_node_affinity` after `setup_cloudwatch_logs` (last in rollback, where
+that anchor is missing). It uses the first exact application/environment match from
 [`mapping.csv`](../custom-scope-override/deployment/node-affinity/mapping.csv).
 No match skips affinity changes. It edits the first required node-selector term
 for `eks.amazonaws.com/nodegroup`. Its CronJob branch writes under
