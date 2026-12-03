@@ -1,8 +1,8 @@
 name: publish-images
 
-# Pushes the worker images on each tag (or by hand): always to the implementations ECR,
-# and to GHCR when vars.GHCR_REGISTRY is set (e.g. ghcr.io/<org>). With vars.NP_ARTIFACT_NRN
-# set, each image is also registered as an oci_image artifact in nullplatform.
+# Pushes the worker images on each tag (or by hand) to the registries listed in vars.REGISTRIES
+# (ecr, ghcr or both) and registers each as an oci_image artifact in nullplatform.
+# Missing configuration fails the run: nothing is skipped silently.
 on:
   push:
     tags: ['v*']
@@ -14,7 +14,52 @@ permissions:
   packages: write
 
 jobs:
+  preflight:
+    runs-on: ubuntu-24.04
+    outputs:
+      ecr: ${{ steps.check.outputs.ecr }}
+      ghcr: ${{ steps.check.outputs.ghcr }}
+    steps:
+      - id: check
+        env:
+          REGISTRIES: ${{ vars.REGISTRIES }}
+          NP_ARTIFACT_NRN: ${{ vars.NP_ARTIFACT_NRN }}
+          HAS_NP_API_KEY: ${{ secrets.ARTIFACT_NP_API_KEY != '' }}
+          HAS_ECR_ROLE: ${{ secrets.AWS_ROLE_ARN_ECR_PUSH != '' }}
+          GHCR_REGISTRY: ${{ vars.GHCR_REGISTRY }}
+          GHCR_USERNAME: ${{ vars.GHCR_USERNAME }}
+          HAS_GHCR_TOKEN: ${{ secrets.GHCR_TOKEN != '' }}
+        run: |
+          missing=""
+          [ -n "$NP_ARTIFACT_NRN" ] || missing="$missing vars.NP_ARTIFACT_NRN"
+          [ "$HAS_NP_API_KEY" = true ] || missing="$missing secrets.ARTIFACT_NP_API_KEY"
+          ecr=false ghcr=false
+          for r in ${REGISTRIES//,/ }; do
+            case "$r" in
+              ecr) ecr=true; [ "$HAS_ECR_ROLE" = true ] || missing="$missing secrets.AWS_ROLE_ARN_ECR_PUSH" ;;
+              ghcr)
+                ghcr=true
+                [ -n "$GHCR_REGISTRY" ] || missing="$missing vars.GHCR_REGISTRY"
+                [ -n "$GHCR_USERNAME" ] || missing="$missing vars.GHCR_USERNAME"
+                [ "$HAS_GHCR_TOKEN" = true ] || missing="$missing secrets.GHCR_TOKEN"
+                ;;
+              *) echo "::error::unknown registry '$r' in vars.REGISTRIES (supported: ecr, ghcr)"; exit 1 ;;
+            esac
+          done
+          if [ "$ecr" = false ] && [ "$ghcr" = false ]; then
+            echo "::error::vars.REGISTRIES must list ecr, ghcr or both"
+            exit 1
+          fi
+          if [ -n "$missing" ]; then
+            echo "::error::missing configuration:$missing"
+            exit 1
+          fi
+          echo "ecr=$ecr" >> "$GITHUB_OUTPUT"
+          echo "ghcr=$ghcr" >> "$GITHUB_OUTPUT"
+
   ecr:
+    needs: preflight
+    if: needs.preflight.outputs.ecr == 'true'
     runs-on: ubuntu-24.04
     strategy:
       matrix:
@@ -51,33 +96,30 @@ jobs:
             ${{ steps.ecr.outputs.registry }}/spin/${{ matrix.name }}:${{ github.ref_name }}
             ${{ steps.ecr.outputs.registry }}/spin/${{ matrix.name }}:${{ github.sha }}
       - name: Install np CLI
-        if: vars.NP_ARTIFACT_NRN != ''
         run: |
-          mkdir -p "$RUNNER_TEMP/bin"
-          curl -fsSL -o "$RUNNER_TEMP/bin/np" https://cli.nullplatform.com/2.10.0/np-Linux-amd
-          echo "ef24f25281134edf2eae5b3eb0011085b40cdaaa2355eb6f6cb326712985b99f  $RUNNER_TEMP/bin/np" | sha256sum -c -
-          chmod +x "$RUNNER_TEMP/bin/np"
-          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          curl -fsSL https://cli.nullplatform.com/install.sh | VERSION=2.10.0 sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - name: Register the image artifact in nullplatform
-        if: vars.NP_ARTIFACT_NRN != ''
         env:
           NULLPLATFORM_API_KEY: ${{ secrets.ARTIFACT_NP_API_KEY }}
           NP_ARTIFACT_NRN: ${{ vars.NP_ARTIFACT_NRN }}
           VISIBLE_TO: ${{ vars.NP_ARTIFACT_VISIBLE_TO || vars.NP_ARTIFACT_NRN }}
-          IMAGE: ${{ steps.ecr.outputs.registry }}/spin/${{ matrix.name }}
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+          REPOSITORY: spin/${{ matrix.name }}
           DIGEST: ${{ steps.build.outputs.digest }}
           TAG: ${{ github.ref_name }}
         run: |
           np artifact create --type oci_image \
             --nrn "$NP_ARTIFACT_NRN" \
-            --registry "${IMAGE%%/*}" \
-            --repository "${IMAGE#*/}" \
+            --registry "$REGISTRY" \
+            --repository "$REPOSITORY" \
             --digest "$DIGEST" \
             --tag "$TAG" \
             --visible-to "$VISIBLE_TO"
 
   ghcr:
-    if: vars.GHCR_REGISTRY != ''
+    needs: preflight
+    if: needs.preflight.outputs.ghcr == 'true'
     runs-on: ubuntu-24.04
     strategy:
       matrix:
@@ -92,12 +134,11 @@ jobs:
             dockerfile: docker/lambda-override.Dockerfile
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      # GITHUB_TOKEN only writes to this repo's org; another org needs secrets.GHCR_TOKEN.
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
-          username: ${{ vars.GHCR_USERNAME || github.actor }}
-          password: ${{ secrets.GHCR_TOKEN || secrets.GITHUB_TOKEN }}
+          username: ${{ vars.GHCR_USERNAME }}
+          password: ${{ secrets.GHCR_TOKEN }}
       - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
       - id: build
@@ -114,15 +155,10 @@ jobs:
             ${{ vars.GHCR_REGISTRY }}/${{ matrix.name }}:${{ github.ref_name }}
             ${{ vars.GHCR_REGISTRY }}/${{ matrix.name }}:${{ github.sha }}
       - name: Install np CLI
-        if: vars.NP_ARTIFACT_NRN != ''
         run: |
-          mkdir -p "$RUNNER_TEMP/bin"
-          curl -fsSL -o "$RUNNER_TEMP/bin/np" https://cli.nullplatform.com/2.10.0/np-Linux-amd
-          echo "ef24f25281134edf2eae5b3eb0011085b40cdaaa2355eb6f6cb326712985b99f  $RUNNER_TEMP/bin/np" | sha256sum -c -
-          chmod +x "$RUNNER_TEMP/bin/np"
-          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          curl -fsSL https://cli.nullplatform.com/install.sh | VERSION=2.10.0 sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - name: Register the image artifact in nullplatform
-        if: vars.NP_ARTIFACT_NRN != ''
         env:
           NULLPLATFORM_API_KEY: ${{ secrets.ARTIFACT_NP_API_KEY }}
           NP_ARTIFACT_NRN: ${{ vars.NP_ARTIFACT_NRN }}
