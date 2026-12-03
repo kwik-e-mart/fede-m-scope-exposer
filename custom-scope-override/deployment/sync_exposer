@@ -19,7 +19,18 @@ exposer_retry_hint() {
   esac
 }
 
+# Tracing calls are no-ops when the base workflow's logging has no tracing helpers.
+exposer_trace_failure() {
+  if command -v np_scope_failure >/dev/null 2>&1; then
+    np_scope_failure "$1"
+    np_scope_error "$2" "" "$1"
+  fi
+}
+
 exposer_sync_failed() {
+  local code=ExposerRefreshFailed
+  [[ "$1" == *_WAIT_SECONDS* ]] && code=ExposerRefreshTimeout
+  exposer_trace_failure "$code" "No se pudo sincronizar el exposer ($1)"
   if [[ "${EXPOSER_SYNC_AFTER_DELETE-}" == true ]]; then
     echo "❌ No se pudo sincronizar el exposer ($1). El deployment ya se borró y el exposer puede seguir apuntando a esa versión. Cuando el link esté active, ejecutá su refresh."
     return
@@ -158,6 +169,9 @@ wait_action() {
       FAILURE_REASON="refresh $action_id sigue $status tras el tope de ${EXPOSER_ACTION_WAIT_SECONDS}s (EXPOSER_ACTION_WAIT_SECONDS)"
       return 1
     fi
+    if command -v np_scope_wait_heartbeat >/dev/null 2>&1; then
+      np_scope_wait_heartbeat "exposer-refresh" "$waited" "$EXPOSER_ACTION_WAIT_SECONDS" "$status"
+    fi
     sleep "$EXPOSER_POLL_SECONDS"
     waited=$((waited + EXPOSER_POLL_SECONDS))
   done
@@ -224,6 +238,9 @@ fi
 
 if [[ "$(jq 'length' <<<"$EXPOSER_LINKS")" -eq 0 ]]; then
   echo "El scope no es público, no hay ingress público que sincronizar"
+  if command -v np_step_skip >/dev/null 2>&1; then
+    np_step_skip "scope has no exposer link — not public"
+  fi
   return 0
 fi
 
