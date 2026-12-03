@@ -5,7 +5,7 @@ set -euo pipefail
 echo "TEMPLATE DIR: $OUTPUT_DIR, ACTION: $ACTION, DRY_RUN: $DRY_RUN"
 
 # Find all .yaml files that were not yet applied / deleted
-find "$OUTPUT_DIR" \( -path "*/apply" -o -path "*/delete" \) -prune -o -type f -name "*.yaml" -print | while read -r TEMPLATE_FILE; do
+while read -r TEMPLATE_FILE; do
    echo "kubectl $ACTION $TEMPLATE_FILE"
 
    if [[ "$DRY_RUN" == "false" && "$ACTION" == "delete" ]]; then
@@ -33,7 +33,7 @@ find "$OUTPUT_DIR" \( -path "*/apply" -o -path "*/delete" \) -prune -o -type f -
 
    mkdir -p "$DEST_DIR"
    mv "$TEMPLATE_FILE" "$DEST_DIR/$FILENAME"
-done
+done < <(find "$OUTPUT_DIR" \( -path "*/apply" -o -path "*/delete" \) -prune -o -type f -name "*.yaml" -print)
 
 if [[ "$DRY_RUN" == "true" ]]; then
   exit 1
