@@ -24,6 +24,8 @@ jobs:
             dockerfile: docker/containers-override.Dockerfile
           - name: scheduled-task-override
             dockerfile: docker/scheduled-task-override.Dockerfile
+          - name: lambda-override
+            dockerfile: docker/lambda-override.Dockerfile
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
@@ -40,7 +42,9 @@ jobs:
           file: ${{ matrix.dockerfile }}
           platforms: linux/amd64,linux/arm64
           push: true
-          build-args: ${{ vars.CONTAINERS_VERSION && format('BASE_VERSION={0}', vars.CONTAINERS_VERSION) || '' }}
+          build-args: |
+            ${{ vars.CONTAINERS_VERSION && format('BASE_VERSION={0}', vars.CONTAINERS_VERSION) || '' }}
+            ${{ vars.LAMBDA_VERSION && format('LAMBDA_VERSION={0}', vars.LAMBDA_VERSION) || '' }}
           tags: |
             ${{ steps.ecr.outputs.registry }}/spin/${{ matrix.name }}:${{ github.ref_name }}
             ${{ steps.ecr.outputs.registry }}/spin/${{ matrix.name }}:${{ github.sha }}
@@ -57,6 +61,8 @@ jobs:
             dockerfile: docker/containers-override.Dockerfile
           - name: scheduled-task-override
             dockerfile: docker/scheduled-task-override.Dockerfile
+          - name: lambda-override
+            dockerfile: docker/lambda-override.Dockerfile
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       # GITHUB_TOKEN only writes to this repo's org; another org needs secrets.GHCR_TOKEN.
@@ -73,7 +79,9 @@ jobs:
           file: ${{ matrix.dockerfile }}
           platforms: linux/amd64,linux/arm64
           push: true
-          build-args: ${{ vars.CONTAINERS_VERSION && format('BASE_VERSION={0}', vars.CONTAINERS_VERSION) || '' }}
+          build-args: |
+            ${{ vars.CONTAINERS_VERSION && format('BASE_VERSION={0}', vars.CONTAINERS_VERSION) || '' }}
+            ${{ vars.LAMBDA_VERSION && format('LAMBDA_VERSION={0}', vars.LAMBDA_VERSION) || '' }}
           tags: |
             ${{ vars.GHCR_REGISTRY }}/${{ matrix.name }}:${{ github.ref_name }}
             ${{ vars.GHCR_REGISTRY }}/${{ matrix.name }}:${{ github.sha }}
