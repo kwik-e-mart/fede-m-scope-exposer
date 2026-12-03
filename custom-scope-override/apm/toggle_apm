@@ -1,0 +1,141 @@
+#!/bin/bash
+# Converge a scope's running workloads to a DD_TRACE_ENABLED value.
+#
+# Repo : genesys-platform-null-resources
+# Path : custom-scope-override/apm/toggle_apm
+# Runs : inside the nullplatform agent of the cluster that hosts the scope,
+#        invoked via POST /controlplane/agent_command.
+#
+# Called as:
+#   custom-scope-override/apm/toggle_apm --scope-id <id> --value <true|false>
+#
+# All policy decisions (is it the right parameter, is it scope-level, is it
+# non-prod, what is the desired value) are made by the dispatcher BEFORE this
+# runs. This script only converges Kubernetes, so it stays small and testable.
+#
+# IT DOES NOT WAIT FOR THE ROLLOUT. agent_command is synchronous behind a ~60s
+# gateway timeout, while a rolling restart of 4 pods with tracer injection takes
+# 2-3 minutes — so waiting here guaranteed a 504 on every real toggle, reported
+# as failure even though the patch had succeeded. The dispatcher polls for
+# convergence instead, with short calls that stay well inside the timeout.
+#
+# THE KUBERNETES NAMESPACE IS DISCOVERED, NOT ASSUMED. This used to default to
+# "default", which held for qa-b2c-consumer-growth-cluster and quietly did not
+# for others: tr-lend-disbursement-processing-svc on lend-cluster-qa runs in
+# "spin-credit". The failure was silent and looked like success — no matching
+# deployments in "default", so PATCHED=0, and the dispatcher reported "nothing
+# to patch, already at the desired value" on a scope it had never touched.
+# Deployments are located by their scope_id label across all namespaces, which
+# is the same lookup as before minus the assumption.
+#
+# Verified against qa-b2c-consumer-growth-cluster 2026-08-07:
+#   - deployments are labelled scope_id=<id>
+#   - the app container is "application" ("http" is the traffic-manager sidecar)
+#   - parameters arrive via envFrom -> secret s-<scope_id>-d-<deployment_id>,
+#     and a direct env entry outranks envFrom
+#   - a scope can have two deployments (blue/green); both are patched so a
+#     later switch_traffic cannot silently flip APM back
+
+set -uo pipefail
+
+# K8S_NAMESPACE still pins the search to one namespace when set, for anyone who
+# needs it; unset means search every namespace, which is the right default.
+APP_CONTAINER="${APP_CONTAINER:-application}"
+SCOPE_ID=""
+VALUE=""
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --scope-id) SCOPE_ID="${2:-}"; shift 2 ;;
+    --value)    VALUE="${2:-}";    shift 2 ;;
+    *) echo "unknown argument: $1"; exit 2 ;;
+  esac
+done
+
+[[ -n "$SCOPE_ID" ]] || { echo "ERROR: --scope-id is required"; exit 2; }
+[[ "$VALUE" == "true" || "$VALUE" == "false" ]] \
+  || { echo "ERROR: --value must be true or false, got '${VALUE:-<empty>}'"; exit 2; }
+
+echo "=== DD_TRACE_ENABLED=$VALUE for scope $SCOPE_ID on ${CLUSTER_NAME:-unknown} ==="
+
+if [[ -n "${K8S_NAMESPACE:-}" ]]; then
+  SCOPE_ARGS=(-n "$K8S_NAMESPACE")
+  WHERE="namespace $K8S_NAMESPACE"
+else
+  SCOPE_ARGS=(--all-namespaces)
+  WHERE="any namespace"
+fi
+
+# namespace<TAB>name, so each deployment carries the namespace it was found in
+# rather than inheriting a guess.
+mapfile -t DEPLOYMENTS < <(kubectl get deployments "${SCOPE_ARGS[@]}" \
+  -l "scope_id=$SCOPE_ID" \
+  -o jsonpath='{range .items[*]}{.metadata.namespace}{"\t"}{.metadata.name}{"\n"}{end}' 2>/dev/null)
+
+# jsonpath emits a trailing newline, which mapfile turns into an empty element.
+for i in "${!DEPLOYMENTS[@]}"; do
+  [[ -n "${DEPLOYMENTS[$i]}" ]] || unset 'DEPLOYMENTS[$i]'
+done
+DEPLOYMENTS=("${DEPLOYMENTS[@]+"${DEPLOYMENTS[@]}"}")
+
+if [[ ${#DEPLOYMENTS[@]} -eq 0 ]]; then
+  echo "No deployments in $WHERE with scope_id=$SCOPE_ID."
+  echo "Nothing running - the parameter applies on next deploy."
+  echo "PATCHED=0"
+  exit 0
+fi
+
+RC=0
+PATCHED=0
+for ROW in "${DEPLOYMENTS[@]}"; do
+  NAMESPACE="${ROW%%$'\t'*}"
+  DEPLOY="${ROW##*$'\t'}"
+  REF="$NAMESPACE/$DEPLOY"
+
+  JSON=$(kubectl get deployment "$DEPLOY" -n "$NAMESPACE" -o json 2>/dev/null) || {
+    echo "$REF: could not read - skipping"; RC=1; continue
+  }
+
+  # Effective value: a direct env entry outranks envFrom, so check it first,
+  # then the parameter Secret, then the tracer default (on).
+  CURRENT=$(echo "$JSON" | jq -r --arg c "$APP_CONTAINER" \
+    '.spec.template.spec.containers[] | select(.name == $c)
+     | .env[]? | select(.name == "DD_TRACE_ENABLED") | .value // empty')
+
+  if [[ -z "$CURRENT" ]]; then
+    SECRET=$(echo "$JSON" | jq -r --arg c "$APP_CONTAINER" \
+      '.spec.template.spec.containers[] | select(.name == $c)
+       | .envFrom[]?.secretRef.name // empty' | head -1)
+    if [[ -n "$SECRET" ]]; then
+      CURRENT=$(kubectl get secret "$SECRET" -n "$NAMESPACE" \
+        -o jsonpath='{.data.DD_TRACE_ENABLED}' 2>/dev/null | base64 -d 2>/dev/null)
+    fi
+  fi
+  CURRENT="${CURRENT:-true}"
+
+  if [[ "$CURRENT" == "$VALUE" ]]; then
+    echo "$REF: already $VALUE - no restart"
+    continue
+  fi
+
+  REPLICAS=$(echo "$JSON" | jq -r '.spec.replicas // 1')
+  if [[ "$REPLICAS" -lt 2 ]]; then
+    echo "$REF: WARNING single replica - rolling restart WILL interrupt it"
+  fi
+
+  echo "$REF: $CURRENT -> $VALUE ($REPLICAS replicas)"
+  if kubectl set env deployment/"$DEPLOY" -n "$NAMESPACE" -c "$APP_CONTAINER" \
+       "DD_TRACE_ENABLED=$VALUE"; then
+    GEN=$(kubectl get deployment "$DEPLOY" -n "$NAMESPACE" \
+      -o jsonpath='{.metadata.generation}' 2>/dev/null)
+    echo "$REF: patched, generation=$GEN, rollout started"
+    PATCHED=$((PATCHED + 1))
+  else
+    echo "ERROR: patch failed for $REF"; RC=1
+  fi
+done
+
+# The dispatcher reads this to decide whether it needs to poll at all.
+echo "PATCHED=$PATCHED"
+echo "=== done (rc=$RC) ==="
+exit $RC

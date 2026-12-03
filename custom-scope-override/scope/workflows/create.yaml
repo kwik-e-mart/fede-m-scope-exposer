@@ -3,6 +3,8 @@ steps:
     type: script
     file: "$OVERRIDES_PATH/scope/iam/import_aws_role"
     before: iam
+    trace:
+      title: Import the IAM role
   - name: networking
     type: workflow
     steps:
@@ -15,6 +17,8 @@ steps:
             type: environment
           - name: RECOVERY_DOMAIN
             type: environment
+        trace:
+          title: Register the recovery domain
       - name: manage_recovery_dns
         type: script
         file: "$OVERRIDES_PATH/scope/disaster_recovery/manage_recovery_dns"
@@ -30,3 +34,6 @@ steps:
               type: environment
             - name: HOSTED_PRIVATE_ZONE_ID
               type: environment
+          trace: false
+        trace:
+          title: Create recovery DNS records
