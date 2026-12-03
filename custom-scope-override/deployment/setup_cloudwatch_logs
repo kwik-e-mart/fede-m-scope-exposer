@@ -8,6 +8,7 @@ HAS_APP_NAME=${HAS_APP_NAME:-not_set}
 CONFIGMAP_NAME="fluent-bit-config"
 CONFIGMAP_NAMESPACE="default"
 EXPECTED_CLUSTER_NAME=spin-cluster-prod
+DRP_CLUSTER_NAME=spin-cluster-dr
 
 SERVICE_ACCOUNT_NAME=$(echo "$CONTEXT" | jq -r .service_account_name)
 echo "Looking for IAM role: $SERVICE_ACCOUNT_NAME"
@@ -22,8 +23,8 @@ ROLE_ARN=$(aws iam get-role --role-name "$SERVICE_ACCOUNT_NAME" --query 'Role.Ar
 echo "Checking CloudWatch Logs requirements..."
 
 if [[ "$HAS_APP_NAME" != "not_set" &&
-      # "$ENVIRONMENT" == "prd" &&
-      "$CLUSTER_NAME" == "$EXPECTED_CLUSTER_NAME" ]]; then
+      "$ENVIRONMENT" == "prd" &&
+      ( "$CLUSTER_NAME" == "$EXPECTED_CLUSTER_NAME" || "$CLUSTER_NAME" == "$DRP_CLUSTER_NAME" ) ]]; then
     echo "Setting app Cloudwatch logs... Looking for config map $CONFIGMAP_NAME in namespace $CONFIGMAP_NAMESPACE"
 
     if ! kubectl get configmap "$CONFIGMAP_NAME" -n "$CONFIGMAP_NAMESPACE" > /dev/null 2>&1; then
@@ -62,8 +63,9 @@ if [[ "$HAS_APP_NAME" != "not_set" &&
     {"name": "APP_NAME", "value": "$HAS_APP_NAME"},
     {"name": "AWS_WEB_IDENTITY_TOKEN_FILE", "value": "/var/run/secrets/eks.amazonaws.com/serviceaccount/token"},
     {"name": "AWS_STS_REGIONAL_ENDPOINTS", "value": "regional"},
-    {"name": "DD_INTERNAL_POD_UID", "valueFrom": {"fieldRef": {"fieldPath": "metadata.uid"}}},
     {"name": "AWS_REGION", "valueFrom": {"configMapKeyRef": {"key": "logs.region", "name": "fluent-bit-cluster-info"}}},
+    {"name": "AWS_ROLE_ARN", "value": "$ROLE_ARN"},
+    {"name": "DD_INTERNAL_POD_UID", "valueFrom": {"fieldRef": {"fieldPath": "metadata.uid"}}},
     {"name": "HTTP_SERVER", "valueFrom": {"configMapKeyRef": {"key": "http.server", "name": "fluent-bit-cluster-info"}}},
     {"name": "HTTP_PORT", "valueFrom": {"configMapKeyRef": {"key": "http.port", "name": "fluent-bit-cluster-info"}}},
     {"name": "READ_FROM_HEAD", "valueFrom": {"configMapKeyRef": {"key": "read.head", "name": "fluent-bit-cluster-info"}}},
@@ -109,13 +111,27 @@ EOF
             echo "Processing: $deployment_file of kind $kind"
 
             if [ "$kind" = "CronJob" ]; then
-                yq eval -i ".spec.jobTemplate.spec.template.spec.containers[].envFrom += [{\"configMapRef\": {\"name\": \"$CONFIGMAP_NAME\"}}]" "$deployment_file"
-
-                yq eval -i ".spec.jobTemplate.spec.template.spec.containers[].env += [{\"name\": \"AWS_ROLE_ARN\", \"value\": \"$ROLE_ARN\"}]" "$deployment_file"
+                container_count=$(yq eval '.spec.jobTemplate.spec.template.spec.containers | length' "$deployment_file")
+                for ((i=0; i<container_count; i++)); do
+                    container_name=$(yq eval ".spec.jobTemplate.spec.template.spec.containers[$i].name" "$deployment_file")
+                    if [ "$container_name" != "fluent-bit" ]; then
+                        yq eval -i ".spec.jobTemplate.spec.template.spec.containers[$i].envFrom += [{\"configMapRef\": {\"name\": \"$CONFIGMAP_NAME\"}}]" "$deployment_file"
+                        yq eval -i ".spec.jobTemplate.spec.template.spec.containers[$i].env += [{\"name\": \"AWS_ROLE_ARN\", \"value\": \"$ROLE_ARN\"}]" "$deployment_file"
+                        yq eval -i ".spec.jobTemplate.spec.template.spec.containers[$i].env += [{\"name\": \"AWS_WEB_IDENTITY_TOKEN_FILE\", \"value\": \"/var/run/secrets/eks.amazonaws.com/serviceaccount/token\"}]" "$deployment_file"
+                        yq eval -i ".spec.jobTemplate.spec.template.spec.containers[$i].env += [{\"name\": \"AWS_STS_REGIONAL_ENDPOINTS\", \"value\": \"regional\"}]" "$deployment_file"
+                    fi
+                done
             else
-                yq eval -i ".spec.template.spec.containers[].envFrom += [{\"configMapRef\": {\"name\": \"$CONFIGMAP_NAME\"}}]" "$deployment_file"
-
-                yq eval -i ".spec.template.spec.containers[].env += [{\"name\": \"AWS_ROLE_ARN\", \"value\": \"$ROLE_ARN\"}]" "$deployment_file"
+                container_count=$(yq eval '.spec.template.spec.containers | length' "$deployment_file")
+                for ((i=0; i<container_count; i++)); do
+                    container_name=$(yq eval ".spec.template.spec.containers[$i].name" "$deployment_file")
+                    if [ "$container_name" != "fluent-bit" ]; then
+                        yq eval -i ".spec.template.spec.containers[$i].envFrom += [{\"configMapRef\": {\"name\": \"$CONFIGMAP_NAME\"}}]" "$deployment_file"
+                        yq eval -i ".spec.template.spec.containers[$i].env += [{\"name\": \"AWS_ROLE_ARN\", \"value\": \"$ROLE_ARN\"}]" "$deployment_file"
+                        yq eval -i ".spec.template.spec.containers[$i].env += [{\"name\": \"AWS_WEB_IDENTITY_TOKEN_FILE\", \"value\": \"/var/run/secrets/eks.amazonaws.com/serviceaccount/token\"}]" "$deployment_file"
+                        yq eval -i ".spec.template.spec.containers[$i].env += [{\"name\": \"AWS_STS_REGIONAL_ENDPOINTS\", \"value\": \"regional\"}]" "$deployment_file"
+                    fi
+                done
             fi
             
             echo "Successfully configured cloudwatch logs for $deployment_file"

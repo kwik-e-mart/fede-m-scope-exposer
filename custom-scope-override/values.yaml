@@ -1,37 +1,6 @@
 configuration:
-  # Prefix of the annotation the logs controller gates on. Must match
-  # CLOUDWATCH_LOGS_ANNOTATION / DATADOG_LOGS_ANNOTATION on this cluster's controller,
-  # which the base chart exposes as cloudwatch.logs.annotation and
-  # logging.datadog.logsAnnotation. Only change this together with the cluster.
-  #
-  # This cluster's controller reads nullplatform.logs.spin.*, so setup_logs_provider has
-  # to stamp that family or the gate never matches and the logs are dropped silently.
-  #
-  # The scope template stamps NO gate of its own any more, so this is the only thing that
-  # gates: a pod that setup_logs_provider leaves untouched — a scope that delegates on an
-  # org with no logging provider configured — ships nowhere.
-  LOGS_ANNOTATION_PREFIX: "nullplatform.logs.spin"
-  # Values of the CloudWatch logging annotations the scope template stamps: where the
-  # logs land once something routes them there. A separate concern from the prefix
-  # above, which is about whether they are routed at all.
-  #
-  # Each value is rendered against the deployment context, so it can be a pattern the
-  # way the defaults are. `{{ ... }}` is resolved at deploy time; the placeholders the
-  # logs controller resolves per record are NOT. An empty value stamps no annotation.
-  #
-  # Placeholders for the controller must be written with a DOUBLED dollar — `$$` — as in
-  # `$${type}`, `$${instance}`, `$${container}`. Values here go through Go's
-  # os.ExpandEnv before becoming env vars, which replaces `${type}` with the environment
-  # variable named `type`; since none exists, a single dollar silently deletes the
-  # placeholder and the log stream comes out as `type=;...;instance=;container=`. The
-  # `$: "$"` entry below is what makes `$$` expand back to one dollar, the same escape
-  # the IAM policy uses for `$${aws:PrincipalAccount}`.
-  LOGS_CLOUDWATCH_LOG_GROUP_NAME: "{{ .namespace.slug }}.{{ .application.slug }}"
-  LOGS_CLOUDWATCH_LOG_RETENTION_DAYS: "7"
-  LOGS_CLOUDWATCH_LOG_STREAM_NAME_PATTERN: "type=$${type};application={{ .application.id }};scope={{ .scope.id }};deploy={{ .deployment.id }};instance=$${instance};container=$${container}"
-  LOGS_CLOUDWATCH_REGION: "{{ .region }}"
   $: "$" # this is necessary to expand the expression $$ to $
-  LINK_SPECIFICATION_ID: b229c8c8-101a-4dab-b0b0-7aa2e23d1bc1
+  LINK_SPECIFICATION_ID: 0e592ac1-65c6-4daa-aa22-1cdb8abfb101
   # The action limit must cover the exposer's own lock wait plus the action.
   EXPOSER_LINK_WAIT_SECONDS: "360"
   EXPOSER_ACTION_WAIT_SECONDS: "1050"
@@ -40,6 +9,27 @@ configuration:
   # Change it where the exposer is not next to this bundle.
   INGRESS_SERVICE_REFS_PATH: "$OVERRIDES_PATH/../scripts/ingress_service_refs"
   RECOVERY_SCOPE_SUFFIX: "recovery"
+  # Prefix of the annotation the logs controller gates on. Must match
+  # CLOUDWATCH_LOGS_ANNOTATION / DATADOG_LOGS_ANNOTATION on this cluster's controller,
+  # which the base chart exposes as cloudwatch.logs.annotation and
+  # logging.datadog.logsAnnotation. Change it only together with the cluster: one
+  # character off and the gate never matches and the logs are dropped silently.
+  LOGS_ANNOTATION_PREFIX: "nullplatform.logs.spin"
+  # Values of the CloudWatch logging annotations: where the logs land once something
+  # routes them there. A separate concern from the prefix above, which is about whether
+  # they are routed at all. These are the values the scope template used to hardcode.
+  #
+  # Each is rendered against the deployment context, so `{{ ... }}` resolves at deploy
+  # time. The placeholders the logs controller resolves per record must be written with
+  # a DOUBLED dollar — `$${type}` — because these values go through Go's os.ExpandEnv
+  # first, which would otherwise replace `${type}` with the (non-existent) environment
+  # variable `type` and leave `type=;...;instance=;container=`. The `$: "$"` entry above
+  # is what makes `$$` expand back to one dollar, same as `$${aws:PrincipalAccount}` in
+  # the IAM policy below.
+  LOGS_CLOUDWATCH_LOG_GROUP_NAME: "{{ .application.slug }}"
+  LOGS_CLOUDWATCH_LOG_RETENTION_DAYS: "7"
+  LOGS_CLOUDWATCH_LOG_STREAM_NAME_PATTERN: "type=$${type};application={{ .application.id }};scope={{ .scope.id }};deploy={{ .deployment.id }};instance=$${instance};container=$${container}"
+  LOGS_CLOUDWATCH_REGION: "{{ .region }}"
   IAM:
     ENABLED: true
     PREFIX: nullplatform-scopes
@@ -48,66 +38,97 @@ configuration:
         - TYPE: inline
           VALUE: |
             {
-               "Version":"2012-10-17",
-               "Statement":[
-                  {
-                     "Sid":"AccesoLecturaEscrituraContenido",
-                     "Effect":"Allow",
-                     "Action":[
-                        "s3:GetObject",
-                        "s3:PutObject",
-                        "s3:DeleteObject",
-                        "s3:ListBucket",
-                        "s3:GetBucketLocation",
-                        "s3:ListAllMyBuckets",
-                        "sqs:SendMessage",
-                        "sqs:ReceiveMessage",
-                        "sqs:DeleteMessage",
-                        "sqs:GetQueueAttributes",
-                        "sqs:ListQueues",
-                        "sns:Publish",
-                        "sns:Subscribe",
-                        "sns:ListTopics",
-                        "dynamodb:GetItem",
-                        "dynamodb:BatchGetItem",
-                        "dynamodb:PutItem",
-                        "dynamodb:UpdateItem",
-                        "dynamodb:DeleteItem",
-                        "dynamodb:Query",
-                        "dynamodb:Scan",
-                        "kinesis:PutRecord",
-                        "kinesis:PutRecords",
-                        "kinesis:GetRecords",
-                        "kinesis:DescribeStream",
-                        "logs:CreateLogStream",
-                        "logs:PutLogEvents",
-                        "logs:GetLogEvents",
-                        "logs:FilterLogEvents",
-                        "logs:DescribeLogGroups",
-                        "logs:DescribeLogStreams"
-                     ],
-                     "Resource":[
-                        "arn:aws:s3:::*",
-                        "arn:aws:s3:::*/*",
-                        "arn:aws:sqs:*:*:*",
-                        "arn:aws:sns:*:*:*",
-                        "arn:aws:dynamodb:*:*:table/*",
-                        "arn:aws:kinesis:*:*:stream/*",
-                        "arn:aws:logs:*:*:log-group:*"
-                     ],
-                     "Condition":{
-                        "StringEquals":{
-                           "aws:ResourceAccount":"$${aws:PrincipalAccount}"
-                        }
-                     }
-                  },
-                  {
-                     "Action":"sts:AssumeRole",
-                     "Effect":"Allow",
-                     "Resource":"arn:aws:iam::*:role/tr-spin-card-aggregation-service-backend-java-gradle-*",
-                     "Sid":"MSKAccess"
+              "Version": "2012-10-17",
+              "Statement": [
+              {
+                  "Sid": "MSKAccess",
+                  "Effect": "Allow",
+                  "Action": "sts:AssumeRole",
+                  "Resource": [
+                      "arn:aws:iam::106700026300:role/*",
+                      "arn:aws:iam::943720642289:role/*",
+                      "arn:aws:iam::549923646310:role/*",
+                      "arn:aws:iam::793934355472:role/*",
+                      "arn:aws:iam::460182553087:role/*"
+                  ]
+              },
+              {
+                  "Sid": "PermitirAccionesEnRecursosDeMiCuenta",
+                  "Effect": "Allow",
+                  "Action": [
+                      "s3:*",
+                      "sqs:*",
+                      "sns:*",
+                      "dynamodb:*",
+                      "kinesis:*",
+                      "logs:*",
+                      "cognito-idp:*",
+                      "cloudhsm:*",
+                      "athena:*",
+                      "appsync:*",
+                      "kms:*",
+                      "iam:PassRole",
+                      "scheduler:*",
+                      "events:*",
+                      "ssm:GetParameter"
+                  ],
+                  "Resource": [
+                      "arn:aws:s3:::*",
+                      "arn:aws:s3:::*/*",
+                      "arn:aws:sqs:*:*:*",
+                      "arn:aws:sns:*:*:*",
+                      "arn:aws:dynamodb:*:*:*",
+                      "arn:aws:kinesis:*:*:*",
+                      "arn:aws:logs:*:*:*",
+                      "arn:aws:cognito-idp:*:*:*",
+                      "arn:aws:athena:*:*:*",
+                      "arn:aws:appsync:*:*:*",
+                      "arn:aws:kms:*:*:key/*",
+                      "arn:aws:kms:*:*:alias/*",
+                      "arn:aws:iam::*:role/sbo*",
+                      "arn:aws:scheduler:*:*:schedule/*/*",
+                      "arn:aws:scheduler:*:*:schedule-group/*",
+                      "arn:aws:events:*:*:rule/*",
+                      "arn:aws:events:*:*:event-bus/*",
+                      "arn:aws:ssm:*:*:parameter/*"
+                  ],
+                  "Condition": {
+                      "StringEquals": {
+                          "aws:ResourceAccount": "$${aws:PrincipalAccount}"
+                      }
                   }
-               ]
+              },
+              {
+                  "Sid": "PermitirSESyCloudWatch",
+                  "Effect": "Allow",
+                  "Action": [
+                      "ses:*",
+                      "cloudwatch:*"
+                  ],
+                  "Resource": "*"
+              },
+              {
+                  "Sid": "ProteccionDeRecursosBase",
+                  "Effect": "Deny",
+                  "Action": [
+                      "s3:DeleteBucket",
+                      "sqs:DeleteQueue",
+                      "sns:DeleteTopic",
+                      "dynamodb:DeleteTable",
+                      "kinesis:DeleteStream",
+                      "logs:DeleteLogGroup",
+                      "cognito-idp:DeleteUserPool",
+                      "athena:DeleteWorkGroup",
+                      "athena:DeleteDataCatalog",
+                      "appsync:DeleteGraphqlApi",
+                      "cloudwatch:DeleteAlarms",
+                      "cloudwatch:DeleteDashboards",
+                      "kms:ScheduleKeyDeletion",
+                      "kms:DeleteCustomKeyStore"
+                  ],
+                  "Resource": "*"
+              }
+              ]
             }
   IMAGE_PULL_SECRETS:
     ENABLED: true

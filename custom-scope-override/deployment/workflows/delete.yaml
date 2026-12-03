@@ -12,3 +12,5 @@ steps:
     after: delete deployment
     configuration:
       EXPOSER_SYNC_AFTER_DELETE: "true"
+    trace:
+      title: Sync public ingress

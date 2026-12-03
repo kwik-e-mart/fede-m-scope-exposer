@@ -20,7 +20,12 @@ steps:
               type: environment
             - name: HOSTED_PRIVATE_ZONE_ID
               type: environment
+          trace: false
+        trace:
+          title: Delete recovery DNS records
       - name: delete_recovery_domain
         type: script
         file: "$OVERRIDES_PATH/scope/disaster_recovery/delete_recovery_domain"
         after: manage_recovery_dns
+        trace:
+          title: Delete the recovery domain

@@ -67,7 +67,6 @@ step build_tolerations
 step build_datadog_annotations
 step update blue deployment
 step build_datadog_environment
-step setup_cloudwatch_logs
 step rollback traffic
 step apply traffic
 step build deployment
@@ -144,6 +143,7 @@ Refresh action-L1 del link L1 en estado success a los 0s
 ✅ Ingress público sincronizado para el link L1
 step verify_unreferenced_versions
 step print_deployment_error_hints
+step setup_node_affinity
 NEXT
 EOF
     assert_calls <<EOF

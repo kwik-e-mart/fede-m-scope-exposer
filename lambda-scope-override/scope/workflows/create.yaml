@@ -1,0 +1,9 @@
+steps:
+  - name: spin_resource_tags
+    type: script
+    file: "$OVERRIDES_PATH/scope/tags/add_resource_tags"
+    after: build_context
+    trace: false
+    output:
+      - name: RESOURCE_TAGS_JSON
+        type: environment

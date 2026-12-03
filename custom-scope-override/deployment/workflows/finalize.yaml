@@ -9,12 +9,19 @@ steps:
     after: build_tolerations
   - name: build_datadog_environment
     type: script
-    after: create deployment
+    after: build green deployment
     file: "$OVERRIDES_PATH/deployment/build_datadog_environment"
   - name: setup_cloudwatch_logs
     type: script
     after: build_datadog_environment
     file: "$OVERRIDES_PATH/deployment/setup_cloudwatch_logs"
+    trace:
+      title: Configure CloudWatch log shipping
+      group: finalize
+  - name: setup_node_affinity
+    type: script
+    after: setup_cloudwatch_logs
+    file: "$OVERRIDES_PATH/deployment/node-affinity/build_node_affinity.sh"
   - name: sync_exposer
     type: script
     file: "$OVERRIDES_PATH/deployment/sync_exposer"
@@ -22,6 +29,9 @@ steps:
     output:
       - name: CONTEXT
         type: environment
+    trace:
+      title: Sync public ingress
+      group: finalize
   - name: verify_unreferenced_versions
     type: script
     file: "$OVERRIDES_PATH/deployment/verify_unreferenced_versions"
