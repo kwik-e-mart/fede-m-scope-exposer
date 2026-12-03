@@ -1,0 +1,176 @@
+name: publish-images
+
+# Pushes the worker images on each tag (or by hand) to the registries listed in vars.REGISTRIES
+# (ecr, ghcr or both) and registers each as an oci_image artifact in nullplatform.
+# Missing configuration fails the run: nothing is skipped silently.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+  packages: write
+
+jobs:
+  preflight:
+    runs-on: ubuntu-24.04
+    outputs:
+      ecr: ${{ steps.check.outputs.ecr }}
+      ghcr: ${{ steps.check.outputs.ghcr }}
+    steps:
+      - id: check
+        env:
+          REGISTRIES: ${{ vars.REGISTRIES }}
+          NP_ARTIFACT_NRN: ${{ vars.NP_ARTIFACT_NRN }}
+          HAS_NP_API_KEY: ${{ secrets.ARTIFACT_NP_API_KEY != '' }}
+          HAS_ECR_ROLE: ${{ secrets.AWS_ROLE_ARN_ECR_PUSH != '' }}
+          GHCR_REGISTRY: ${{ vars.GHCR_REGISTRY }}
+          GHCR_USERNAME: ${{ vars.GHCR_USERNAME }}
+          HAS_GHCR_TOKEN: ${{ secrets.GHCR_TOKEN != '' }}
+        run: |
+          missing=""
+          [ -n "$NP_ARTIFACT_NRN" ] || missing="$missing vars.NP_ARTIFACT_NRN"
+          [ "$HAS_NP_API_KEY" = true ] || missing="$missing secrets.ARTIFACT_NP_API_KEY"
+          ecr=false ghcr=false
+          for r in ${REGISTRIES//,/ }; do
+            case "$r" in
+              ecr) ecr=true; [ "$HAS_ECR_ROLE" = true ] || missing="$missing secrets.AWS_ROLE_ARN_ECR_PUSH" ;;
+              ghcr)
+                ghcr=true
+                [ -n "$GHCR_REGISTRY" ] || missing="$missing vars.GHCR_REGISTRY"
+                [ -n "$GHCR_USERNAME" ] || missing="$missing vars.GHCR_USERNAME"
+                [ "$HAS_GHCR_TOKEN" = true ] || missing="$missing secrets.GHCR_TOKEN"
+                ;;
+              *) echo "::error::unknown registry '$r' in vars.REGISTRIES (supported: ecr, ghcr)"; exit 1 ;;
+            esac
+          done
+          if [ "$ecr" = false ] && [ "$ghcr" = false ]; then
+            echo "::error::vars.REGISTRIES must list ecr, ghcr or both"
+            exit 1
+          fi
+          if [ -n "$missing" ]; then
+            echo "::error::missing configuration:$missing"
+            exit 1
+          fi
+          echo "ecr=$ecr" >> "$GITHUB_OUTPUT"
+          echo "ghcr=$ghcr" >> "$GITHUB_OUTPUT"
+
+  ecr:
+    needs: preflight
+    if: needs.preflight.outputs.ecr == 'true'
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        include:
+          - name: scope-exposer
+            dockerfile: docker/exposer.Dockerfile
+          - name: containers-override
+            dockerfile: docker/containers-override.Dockerfile
+          - name: scheduled-task-override
+            dockerfile: docker/scheduled-task-override.Dockerfile
+          - name: lambda-override
+            dockerfile: docker/lambda-override.Dockerfile
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN_ECR_PUSH }}
+          aws-region: us-east-1
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783 # v2.2.0
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - id: build
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/amd64,linux/arm64
+          push: true
+          build-args: |
+            ${{ vars.CONTAINERS_VERSION && format('BASE_VERSION={0}', vars.CONTAINERS_VERSION) || '' }}
+            ${{ vars.LAMBDA_VERSION && format('LAMBDA_VERSION={0}', vars.LAMBDA_VERSION) || '' }}
+          tags: |
+            ${{ steps.ecr.outputs.registry }}/spin/${{ matrix.name }}:${{ github.ref_name }}
+            ${{ steps.ecr.outputs.registry }}/spin/${{ matrix.name }}:${{ github.sha }}
+      - name: Install np CLI
+        run: |
+          curl -fsSL https://cli.nullplatform.com/install.sh | VERSION=2.10.0 sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Register the image artifact in nullplatform
+        env:
+          NULLPLATFORM_API_KEY: ${{ secrets.ARTIFACT_NP_API_KEY }}
+          NP_ARTIFACT_NRN: ${{ vars.NP_ARTIFACT_NRN }}
+          VISIBLE_TO: ${{ vars.NP_ARTIFACT_VISIBLE_TO || vars.NP_ARTIFACT_NRN }}
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+          REPOSITORY: spin/${{ matrix.name }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          np artifact create --type oci_image \
+            --nrn "$NP_ARTIFACT_NRN" \
+            --registry "$REGISTRY" \
+            --repository "$REPOSITORY" \
+            --digest "$DIGEST" \
+            --tag "$TAG" \
+            --visible-to "$VISIBLE_TO"
+
+  ghcr:
+    needs: preflight
+    if: needs.preflight.outputs.ghcr == 'true'
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        include:
+          - name: scope-exposer
+            dockerfile: docker/exposer.Dockerfile
+          - name: containers-override
+            dockerfile: docker/containers-override.Dockerfile
+          - name: scheduled-task-override
+            dockerfile: docker/scheduled-task-override.Dockerfile
+          - name: lambda-override
+            dockerfile: docker/lambda-override.Dockerfile
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ vars.GHCR_USERNAME }}
+          password: ${{ secrets.GHCR_TOKEN }}
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - id: build
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/amd64,linux/arm64
+          push: true
+          build-args: |
+            ${{ vars.CONTAINERS_VERSION && format('BASE_VERSION={0}', vars.CONTAINERS_VERSION) || '' }}
+            ${{ vars.LAMBDA_VERSION && format('LAMBDA_VERSION={0}', vars.LAMBDA_VERSION) || '' }}
+          tags: |
+            ${{ vars.GHCR_REGISTRY }}/${{ matrix.name }}:${{ github.ref_name }}
+            ${{ vars.GHCR_REGISTRY }}/${{ matrix.name }}:${{ github.sha }}
+      - name: Install np CLI
+        run: |
+          curl -fsSL https://cli.nullplatform.com/install.sh | VERSION=2.10.0 sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Register the image artifact in nullplatform
+        env:
+          NULLPLATFORM_API_KEY: ${{ secrets.ARTIFACT_NP_API_KEY }}
+          NP_ARTIFACT_NRN: ${{ vars.NP_ARTIFACT_NRN }}
+          VISIBLE_TO: ${{ vars.NP_ARTIFACT_VISIBLE_TO || vars.NP_ARTIFACT_NRN }}
+          IMAGE: ${{ vars.GHCR_REGISTRY }}/${{ matrix.name }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          np artifact create --type oci_image \
+            --nrn "$NP_ARTIFACT_NRN" \
+            --registry "${IMAGE%%/*}" \
+            --repository "${IMAGE#*/}" \
+            --digest "$DIGEST" \
+            --tag "$TAG" \
+            --visible-to "$VISIBLE_TO"
