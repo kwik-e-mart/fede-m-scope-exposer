@@ -1,0 +1,132 @@
+include:
+  - "$SERVICE_PATH/values.yaml"
+configuration:
+  INGRESS_TEMPLATE: "$INITIAL_INGRESS_PATH"
+trace:
+  title: Initial deployment
+  flavors: ["$K8S_FLAVOR", "$DNS_TYPE"]
+  default: false
+  job:
+    name: k8s-deployment-initial
+    namespace: "@context:scope.provider"
+    labels:
+      entity: deployment
+      strategy: initial
+      scope.provider: "@context:scope.provider"
+  groups:
+    - {key: setting-up, title: Setting up}
+    - {key: waiting-instances, title: Waiting for instances to be healthy}
+    - {key: finalize, title: Finalize}
+steps:
+  - name: load logging
+    type: script
+    file: "$SERVICE_PATH/logging"
+    trace: false
+    output:
+      - name: log
+        type: function
+        parameters:
+          level: string
+          message: string
+  - name: assume role
+    type: script
+    file: "$SERVICE_PATH/utils/assume_role_step"
+    trace: false
+    output:
+      - name: AWS_ACCESS_KEY_ID
+        type: environment
+      - name: AWS_SECRET_ACCESS_KEY
+        type: environment
+      - name: AWS_SESSION_TOKEN
+        type: environment
+  - name: build context
+    type: script
+    file: "$SERVICE_PATH/deployment/build_context"
+    trace: false
+    output:
+      - name: CONTEXT
+        type: environment
+      - name: SCOPE_VISIBILITY
+        type: environment
+      - name: SCOPE_DOMAIN
+        type: environment
+      - name: OUTPUT_DIR
+        type: environment
+      - name: DEPLOYMENT_ID
+        type: environment
+      - name: BLUE_DEPLOYMENT_ID
+        type: environment
+  - name: validate alb target group capacity
+    type: script
+    file: "$SERVICE_PATH/deployment/validate_alb_target_group_capacity"
+    trace:
+      title: Validate load balancer capacity
+      group: setting-up
+      flavors: [route53]
+  - name: route traffic
+    type: script
+    file: "$SERVICE_PATH/deployment/networking/gateway/route_traffic"
+    trace: false
+    configuration:
+      TEMPLATE: "$INGRESS_TEMPLATE"
+    output:
+      - name: INGRESS_FILE
+        type: file
+        file: "$OUTPUT_DIR/ingress-$SCOPE_ID-$DEPLOYMENT_ID.yaml"
+  - name: create deployment
+    type: script
+    file: "$SERVICE_PATH/deployment/build_deployment"
+    trace: false
+    output:
+      - name: DEPLOYMENT_PATH
+        type: file
+        file: "$OUTPUT_DIR/deployment-$SCOPE_ID-$DEPLOYMENT_ID.yaml"
+      - name: SECRET_PATH
+        type: file
+        file: "$OUTPUT_DIR/secret-$SCOPE_ID-$DEPLOYMENT_ID.yaml"
+      - name: SCALING_PATH
+        type: file
+        file: "$OUTPUT_DIR/scaling-$SCOPE_ID-$DEPLOYMENT_ID.yaml"
+      - name: SERVICE_TEMPLATE_PATH
+        type: file
+        file: "$OUTPUT_DIR/service-$SCOPE_ID-$DEPLOYMENT_ID.yaml"
+  - name: apply
+    type: script
+    file: "$SERVICE_PATH/apply_templates"
+    trace:
+      title: Apply manifests
+      group: setting-up
+    configuration:
+      ACTION: apply
+      DRY_RUN: false
+    post:
+      name: deployment_checks
+      type: workflow
+      steps:
+        - name: notify_active_domains
+          type: script
+          file: "$SERVICE_PATH/deployment/notify_active_domains"
+          trace: false
+        - name: verify_networking_reconciliation
+          type: script
+          file: "$SERVICE_PATH/deployment/verify_networking_reconciliation"
+          trace:
+            title: Verify networking
+            group: setting-up
+            flavors: [route53, external_dns]
+          configuration:
+            VERIFY_WEIGHTS: false
+        - name: publish_alb_metrics
+          type: script
+          file: "$SERVICE_PATH/deployment/publish_alb_metrics"
+          trace: false
+        - name: wait deployment active
+          type: script
+          file: "$SERVICE_PATH/deployment/wait_deployment_active"
+          trace:
+            key: wait-for-instances
+            title: Instance health check
+            group: waiting-instances
+          configuration:
+            TIMEOUT: DEPLOYMENT_MAX_WAIT_IN_SECONDS
+

@@ -1,0 +1,47 @@
+{
+  "apiVersion": "networking.k8s.io/v1",
+  "kind": "Ingress",
+  "metadata": {
+    "name": "k-8-s-spin-public-4f3fc1da-10bf-47e7-8dd8-b9febc3ddea1-public",
+    "namespace": "nullplatform",
+    "resourceVersion": "48211934",
+    "generation": 17,
+    "labels": {
+      "nullplatform": "true",
+      "service": "spin-public",
+      "service_id": "4f3fc1da-10bf-47e7-8dd8-b9febc3ddea1"
+    },
+    "annotations": {
+      "alb.ingress.kubernetes.io/actions.bg-deployment-1804970690": "{\"type\":\"forward\",\"forwardConfig\":{\"targetGroups\":[{\"serviceName\":\"d-1804970690-217383430\",\"servicePort\":8080,\"weight\":80},{\"serviceName\":\"d-1804970690-217383999\",\"servicePort\":8080,\"weight\":20}]}}",
+      "alb.ingress.kubernetes.io/actions.response-404": "{\"type\":\"fixed-response\",\"fixedResponseConfig\":{\"contentType\":\"text/plain\",\"statusCode\":\"404\",\"messageBody\":\"no scopes exposed through this service.\"}}",
+      "alb.ingress.kubernetes.io/group.name": "k8s-nullplatform-internet-facing",
+      "alb.ingress.kubernetes.io/listen-ports": "[{\"HTTP\":80},{\"HTTPS\":443}]",
+      "alb.ingress.kubernetes.io/load-balancer-name": "k8s-nullplatform-internet-facing",
+      "alb.ingress.kubernetes.io/scheme": "internet-facing",
+      "alb.ingress.kubernetes.io/ssl-redirect": "443",
+      "alb.ingress.kubernetes.io/target-type": "ip",
+      "kubernetes.io/ingress.class": "alb"
+    }
+  },
+  "spec": {
+    "ingressClassName": "alb",
+    "rules": [
+      {
+        "host": "api.dev.spin.example.com",
+        "http": {
+          "paths": [
+            {"path": "/orders", "pathType": "Prefix", "backend": {"service": {"name": "d-2209183344-301928811", "port": {"number": 8080}}}},
+            {"path": "/disputes", "pathType": "Prefix", "backend": {"service": {"name": "bg-deployment-1804970690", "port": {"name": "use-annotation"}}}},
+            {"path": "/payments", "pathType": "Prefix", "backend": {"service": {"name": "d-1937410075-219004417", "port": {"number": 8080}}}},
+            {"path": "/pending", "pathType": "Prefix", "backend": {"service": {"name": "response-404", "port": {"name": "use-annotation"}}}}
+          ]
+        }
+      }
+    ]
+  },
+  "status": {
+    "loadBalancer": {
+      "ingress": [{"hostname": "k8s-nullplatform-internet-facing-1029384756.us-east-1.elb.amazonaws.com"}]
+    }
+  }
+}

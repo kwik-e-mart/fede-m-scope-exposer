@@ -33,6 +33,11 @@ steps:
         type: environment
       - name: PREVIOUS_RULE_PATHS
         type: environment
+  - name: "lease"
+    type: script
+    file: "$SERVICE_PATH/scripts/lease"
+    configuration:
+      LEASE_ACTION: acquire
   - name: "build_template"
     type: script
     file: "$SERVICE_PATH/scripts/build_ingress_without_rule"
@@ -46,10 +51,16 @@ steps:
     configuration:
       ACTION: apply
       DRY_RUN: false
+    pre:
+      name: lease_check
+      type: script
+      file: "$SERVICE_PATH/scripts/lease"
+      configuration:
+        LEASE_ACTION: assert
     post:
       name: wait ingress_reconciliation
       type: script
-      file: "$SERVICE_PATH/scripts/verify_ingress_reconciliation"
+      file: "$SERVICE_PATH/scripts/verify_or_reapply"
       configuration:
         RECONCILIATION_EXPECTATION: absent
   - name: "add_rule_to_service"
@@ -57,3 +68,9 @@ steps:
     file: "$SERVICE_PATH/scripts/update_service"
     configuration:
       ACTION: remove
+  - name: "last_successfully_applied"
+    type: script
+    file: "$SERVICE_PATH/scripts/last_successfully_applied"
+    configuration:
+      LAST_SUCCESSFULLY_APPLIED_ACTION: save
+      LAST_SUCCESSFULLY_APPLIED_SCOPE: link

@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+
+name=$(basename "$0")
+args="$*"
+printf '%s %s\n' "$name" "$args" >> "${CALLS_FILE:?CALLS_FILE is not set}"
+
+rules_dir="${MOCK_DIR:?MOCK_DIR is not set}/$name"
+
+if [[ -d "$rules_dir" ]]; then
+  for rule in "$rules_dir"/*/; do
+    rule="${rule%/}"
+    pattern=$(<"$rule/pattern")
+    if [[ "$args" == $pattern ]]; then
+      total=$(find "$rule/responses" -name '*.rc' | wc -l | tr -d ' ')
+      pos=$(<"$rule/pos")
+      response=$(printf '%s/responses/%04d' "$rule" "$pos")
+      if (( pos + 1 < total )); then
+        echo $((pos + 1)) > "$rule/pos"
+      fi
+      cat "$response.out"
+      cat "$response.err" >&2
+      exit "$(<"$response.rc")"
+    fi
+  done
+fi
+
+if [[ "$name" == "sleep" ]]; then
+  exit 0
+fi
+
+echo "mock $name: no response registered for: $args" >&2
+exit 127

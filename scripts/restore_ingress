@@ -1,0 +1,29 @@
+#!/bin/bash
+
+source "$(dirname "${BASH_SOURCE[0]}")/restore_ingress_lib"
+
+restore_ingress_main() {
+  local ingress rc=0
+  ingress=$(restore_ingress_snapshot) || rc=$?
+  if (( rc == 2 )); then
+    echo "The ingress was not changed."
+    return 1
+  fi
+  if (( rc != 0 )); then
+    echo "The ingress was not changed; retry once the cause above is fixed."
+    return 1
+  fi
+  if ! restore_ingress_replace "$ingress"; then
+    return 1
+  fi
+  if ! MAX_WAIT_SECONDS=$(lease_budget "${MAX_WAIT_SECONDS:-120}"); then
+    return 1
+  fi
+  export MAX_WAIT_SECONDS REMOVED_PATHS
+}
+
+set -euo pipefail
+
+if ! restore_ingress_main; then
+  exit 1
+fi

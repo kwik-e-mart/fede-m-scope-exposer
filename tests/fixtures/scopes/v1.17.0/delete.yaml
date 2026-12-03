@@ -1,0 +1,92 @@
+include:
+  - "$SERVICE_PATH/values.yaml"
+trace:
+  title: Remove deployment
+  flavors: ["$K8S_FLAVOR", "$DNS_TYPE"]
+  default: false
+  job:
+    name: k8s-deployment-delete
+    namespace: "@context:scope.provider"
+    labels:
+      entity: deployment
+      operation: delete
+      scope.provider: "@context:scope.provider"
+steps:
+  - name: load logging
+    type: script
+    file: "$SERVICE_PATH/logging"
+    trace: false
+    output:
+      - name: log
+        type: function
+        parameters:
+          level: string
+          message: string
+  - name: assume role
+    type: script
+    file: "$SERVICE_PATH/utils/assume_role_step"
+    trace: false
+    output:
+      - name: AWS_ACCESS_KEY_ID
+        type: environment
+      - name: AWS_SECRET_ACCESS_KEY
+        type: environment
+      - name: AWS_SESSION_TOKEN
+        type: environment
+  - name: build context
+    type: script
+    file: "$SERVICE_PATH/deployment/build_context"
+    trace: false
+    output:
+      - name: CONTEXT
+        type: environment
+      - name: SCOPE_VISIBILITY
+        type: environment
+      - name: SCOPE_DOMAIN
+        type: environment
+      - name: OUTPUT_DIR
+        type: environment
+      - name: DEPLOYMENT_ID
+        type: environment
+      - name: BLUE_DEPLOYMENT_ID
+        type: environment
+  - name: delete ingress finalizer
+    type: script
+    file: "$SERVICE_PATH/deployment/delete_ingress_finalizer"
+  - name: route traffic
+    type: script
+    file: "$SERVICE_PATH/scope/networking/gateway/build_gateway"
+    configuration:
+      TEMPLATE: "$INITIAL_INGRESS_PATH"
+    output:
+      - name: INGRESS_FILE
+        type: file
+        file: "$OUTPUT_DIR/ingress-$SCOPE_ID-$DEPLOYMENT_ID.yaml"
+  - name: build deployment
+    type: script
+    file: "$SERVICE_PATH/deployment/build_deployment"
+    output:
+      - name: DEPLOYMENT_PATH
+        type: file
+        file: "$OUTPUT_DIR/deployment-$SCOPE_ID-$DEPLOYMENT_ID.yaml"
+      - name: SECRET_PATH
+        type: file
+        file: "$OUTPUT_DIR/secret-$SCOPE_ID-$DEPLOYMENT_ID.yaml"
+      - name: SCALING_PATH
+        type: file
+        file: "$OUTPUT_DIR/scaling-$SCOPE_ID-$DEPLOYMENT_ID.yaml"
+      - name: SERVICE_TEMPLATE_PATH
+        type: file
+        file: "$OUTPUT_DIR/service-$SCOPE_ID-$DEPLOYMENT_ID.yaml"
+  - name: delete deployment
+    type: script
+    file: "$SERVICE_PATH/apply_templates"
+    configuration:
+      ACTION: delete
+      DRY_RUN: false
+    post:
+      name: delete_cluster_objects
+      type: script
+      file: "$SERVICE_PATH/deployment/delete_cluster_objects"
+      configuration:
+        DEPLOYMENT: green
